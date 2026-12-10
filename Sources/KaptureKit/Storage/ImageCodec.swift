@@ -8,6 +8,17 @@ public enum ImageCodecError: Error, Equatable {
     case decodeFailed
 }
 
+extension ImageCodecError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .encodeFailed:
+            "The picture could not be written as a file. Check there is space on the disk and try again."
+        case .decodeFailed:
+            "A picture in this strip is damaged and cannot be read. Choose it again, or redo that shot."
+        }
+    }
+}
+
 /// The one place images become bytes and back, so every encoder is configured
 /// once. PNG rather than HEIC: the round trip is pixel-exact, testable by comparing images directly.
 public enum ImageCodec {

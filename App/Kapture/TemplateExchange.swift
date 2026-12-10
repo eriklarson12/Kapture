@@ -82,7 +82,7 @@ extension BoothModel {
     func importTemplate(at url: URL) async {
         do {
             let template = try TemplateImport.decode(try Data(contentsOf: url))
-            let affected = try stripsUsing(template.id)
+            let affected = try await stripsUsing(template.id)
             let outcome = try templateStore.install(template, stripsInUse: affected)
             reloadTemplates()
             switch outcome {
@@ -108,7 +108,7 @@ extension BoothModel {
     func removeTemplate() async {
         guard let template = userTemplates.first(where: { $0.id == templateID }) else { return }
         do {
-            let inUse = try stripsUsing(template.id)
+            let inUse = try await stripsUsing(template.id)
             guard inUse == 0 else {
                 errorMessage = "\u{201C}\(template.name)\u{201D} cannot be removed. "
                     + (inUse == 1
@@ -128,16 +128,17 @@ extension BoothModel {
 
     /// A built-in is duplicated first: redefining `classic-strip` would move
     /// every strip ever shot with it (same reason `TemplateImport` refuses its id).
-    func editTemplate() {
+    func editTemplate() async {
         let selected = templates[templateID] ?? BuiltInTemplates.classicStrip
         let isBuiltIn = BuiltInTemplates.byID[selected.id] != nil
         do {
+            // A copy has no id on disk yet, so nothing can be naming it.
+            let inUse = isBuiltIn ? 0 : try await stripsUsing(selected.id)
             editingTemplate = TemplateEdit(
                 template: isBuiltIn
                     ? selected.derived(name: "\(selected.name) Copy")
                     : selected,
-                // A copy has no id on disk yet, so nothing can be naming it.
-                stripsInUse: isBuiltIn ? 0 : try stripsUsing(selected.id),
+                stripsInUse: inUse,
                 isCopy: isBuiltIn
             )
         } catch {
@@ -152,7 +153,7 @@ extension BoothModel {
     func applyEdit(_ edit: TemplateEdit) async {
         do {
             try templateStore.install(
-                edit.template, stripsInUse: try stripsUsing(edit.template.id)
+                edit.template, stripsInUse: try await stripsUsing(edit.template.id)
             )
             reloadTemplates()
             let name = "\u{201C}\(edit.template.name)\u{201D}"
@@ -184,7 +185,9 @@ extension BoothModel {
 
     /// Throws rather than counting an unreadable library as empty: this count
     /// is what refuses a removal or a shot-count change (ADR-014, ADR-015).
-    func stripsUsing(_ id: String) throws -> Int {
-        try store.templateUsage()[id] ?? 0
+    /// Off the main actor: it decodes every `recipe.json` in a library that only grows.
+    func stripsUsing(_ id: String) async throws -> Int {
+        let store = self.store
+        return try await offMain { try store.templateUsage()[id] ?? 0 }
     }
 }

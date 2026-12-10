@@ -6,6 +6,17 @@ public enum StripServerError: Error, Equatable {
     case noPort
 }
 
+extension StripServerError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .startFailed(let detail):
+            "Sharing could not start. \(detail) Turn Share off and on again."
+        case .noPort:
+            "Sharing started without a network port. Turn Share off and on again."
+        }
+    }
+}
+
 /// A one-connection-at-a-time HTTP/1.1 server for handing a strip to a phone.
 /// Parsing, routing and the page are tested values elsewhere; this is just the thin socket layer.
 @MainActor

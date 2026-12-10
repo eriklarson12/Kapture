@@ -350,4 +350,25 @@ struct StripStoreTests {
             }
         }
     }
+
+    /// `BoothModel` saves from a detached task so the PNG encode stays off the
+    /// main actor. This does not compile unless `CaptureFrame` is `Sendable`.
+    @Test("frames saved from a detached task load back pixel-exact")
+    func saveOffMainActor() async throws {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appending(path: "KaptureTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = StripStore(root: root)
+        let frames = makeFrames()
+
+        let recipe = try await Task.detached {
+            try store.save(frames: frames, templateID: "classic-strip")
+        }.value
+
+        let loaded = try store.loadFrames(for: recipe)
+        #expect(loaded.count == 4)
+        for (original, restored) in zip(frames, loaded) {
+            #expect(TestImage.pixels(restored) == TestImage.pixels(original.image))
+        }
+    }
 }

@@ -138,7 +138,8 @@ public enum TemplateImport {
 
     /// Names the field that went wrong. `DecodingError.localizedDescription`
     /// says only "the data couldn't be read because it is missing" — no help to someone editing in TextEdit.
-    private static func describe(_ error: DecodingError) -> String {
+    /// `StripStore.load` uses it too, for a `recipe.json` that does not decode.
+    static func describe(_ error: DecodingError) -> String {
         switch error {
         case .keyNotFound(let key, _):
             "It has no \"\(key.stringValue)\"."

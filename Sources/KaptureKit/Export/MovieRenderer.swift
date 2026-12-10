@@ -12,6 +12,23 @@ public enum MovieRenderError: Error, Equatable {
     case writeFailed(String)
 }
 
+extension MovieRenderError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .noFrames:
+            "This strip has no photos to make a movie from. Shoot a strip first."
+        case .oddDimensions(let width, let height):
+            "A movie cannot be \(width)x\(height) pixels, because both sides must be even. "
+                + "Pick another template and save again."
+        case .pixelBufferUnavailable:
+            "There was not enough memory to make the movie. Close other apps and try again."
+        case .writeFailed(let detail):
+            "The movie could not be written. \(detail) "
+                + "Check there is space on the disk and try again."
+        }
+    }
+}
+
 /// Stills out to an H.264 movie. The one engine file allowed to import
 /// AVFoundation (ADR-013), and only its writing half — capture stays behind `CameraSource`.
 public enum MovieRenderer {

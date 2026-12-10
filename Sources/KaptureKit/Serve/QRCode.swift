@@ -7,6 +7,17 @@ public enum QRCodeError: Error, Equatable {
     case encodingFailed
 }
 
+extension QRCodeError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .generatorUnavailable:
+            "This Mac cannot draw the share code. Type the link into the phone instead."
+        case .encodingFailed:
+            "The share code could not be drawn. Type the link into the phone instead."
+        }
+    }
+}
+
 /// A QR code for a URL. **Black modules on white, with a quiet zone**, never
 /// inverted — a light-on-dark or marginless code silently fails to scan on some phones.
 public enum QRCode {

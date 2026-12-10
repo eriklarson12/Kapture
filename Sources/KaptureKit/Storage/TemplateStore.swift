@@ -4,6 +4,15 @@ public enum TemplateStoreError: Error, Equatable {
     case notFound(String)
 }
 
+extension TemplateStoreError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .notFound(let id):
+            "The template “\(id)” is no longer installed. Choose another template."
+        }
+    }
+}
+
 /// Whether an install displaced a template already there.
 public enum TemplateInstall: Equatable {
     case added

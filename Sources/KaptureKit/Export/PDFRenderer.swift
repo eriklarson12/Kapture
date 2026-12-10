@@ -8,6 +8,17 @@ public enum PDFRenderError: Error, Equatable {
     case emptySheet
 }
 
+extension PDFRenderError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .contextCreationFailed:
+            "The PDF could not be created. Check there is space on the disk and try again."
+        case .emptySheet:
+            "The page has no room for the strip. Choose a larger paper size."
+        }
+    }
+}
+
 /// A strip as a page rather than as pixels. The media box is in points, so a
 /// 2x6 strip measures two by six inches however it's opened; only the photos are images.
 public enum PDFRenderer {

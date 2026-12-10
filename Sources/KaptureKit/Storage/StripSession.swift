@@ -19,6 +19,9 @@ public final class StripSession {
     /// What `recipe.json` holds, so a failed render can fall back to it.
     @ObservationIgnored private var persisted: StripRecipe
     @ObservationIgnored private var generation = 0
+    /// True while a retake's frame is being written. An edit then lands on
+    /// `recipe` and waits for the retake's render to carry it.
+    @ObservationIgnored private var isReplacing = false
     @ObservationIgnored private let store: StripStore
     @ObservationIgnored private let render: @Sendable (StripRecipe) async throws -> CGImage
 
@@ -43,21 +46,44 @@ public final class StripSession {
         mutate(&edited)
         guard edited != recipe else { return }
         recipe = edited
+        guard !isReplacing else { return }
         try await renderLatest()
     }
 
     /// Swaps one frame on disk, starting from the intended recipe so a pending
-    /// edit is carried rather than overwritten.
+    /// edit is carried rather than overwritten. The PNG encode runs off the
+    /// main actor; the frame ids land on `recipe` once it returns.
     public func replaceFrame(_ image: CGImage, at index: Int) async throws {
-        let updated = try store.replaceFrame(image, at: index, in: recipe)
+        // Supersedes any render in flight, so none can write a recipe naming
+        // the frame this is about to delete.
+        generation &+= 1
+        isReplacing = true
+        let store = self.store
+        let base = recipe
+        let updated: StripRecipe
+        do {
+            updated = try await Task.detached(priority: .userInitiated) {
+                try store.replaceFrame(image, at: index, in: base)
+            }.value
+        } catch {
+            isReplacing = false
+            // The superseded renders never landed, so this one shows the
+            // edits they carried.
+            try? await renderLatest()
+            throw error
+        }
+        isReplacing = false
         persisted = updated
-        recipe = updated
+        var merged = recipe
+        merged.frameIDs = updated.frameIDs
+        recipe = merged
         try await renderLatest()
     }
 
     /// Re-renders after a template moved underneath the recipe. Writes only
     /// when it supersedes an edit that never got to.
     public func refresh() async throws {
+        guard !isReplacing else { return }
         try await renderLatest()
     }
 

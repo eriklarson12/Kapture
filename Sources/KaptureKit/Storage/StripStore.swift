@@ -6,6 +6,26 @@ public enum StripStoreError: Error, Equatable {
     case missingFrame(UUID)
     case frameIndexOutOfRange(Int)
     case missingAsset(UUID)
+    /// `recipe.json` is there but does not decode. Carries the field that failed.
+    case unreadableRecipe(String)
+}
+
+extension StripStoreError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .notFound:
+            "This strip is no longer in the library. Shoot a new one."
+        case .missingFrame:
+            "A photo in this strip is missing from its folder. Redo that shot."
+        case .frameIndexOutOfRange(let index):
+            "This strip has no shot \(index + 1). Redo one of the shots it holds."
+        case .missingAsset:
+            "The picture behind this strip is missing. Choose it again."
+        case .unreadableRecipe(let detail):
+            "This strip's settings file cannot be read. \(detail) "
+                + "Restore the strip's folder from a backup."
+        }
+    }
 }
 
 /// Strips on disk. One strip is one package directory holding its recipe and
@@ -169,7 +189,11 @@ public struct StripStore: Sendable {
         guard let data = try? Data(contentsOf: url) else {
             throw StripStoreError.notFound(id)
         }
-        return try RecipeCoding.decoder().decode(StripRecipe.self, from: data)
+        do {
+            return try RecipeCoding.decoder().decode(StripRecipe.self, from: data)
+        } catch let error as DecodingError {
+            throw StripStoreError.unreadableRecipe(TemplateImport.describe(error))
+        }
     }
 
     /// Frames in `recipe.frameIDs` order, ready to hand to the renderer.

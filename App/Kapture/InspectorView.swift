@@ -171,7 +171,7 @@ struct InspectorView: View {
             // Named for what it does: editing a built-in copies it first, and a
             // menu item that said otherwise would misname which template changes.
             Button(model.canRemoveTemplate ? "Edit Template\u{2026}" : "Duplicate & Edit\u{2026}") {
-                model.editTemplate()
+                Task { await model.editTemplate() }
             }
             Divider()
             Button("Remove Template") { Task { await model.removeTemplate() } }

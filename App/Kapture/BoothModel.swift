@@ -293,8 +293,9 @@ final class BoothModel {
     func setBackdropImage(_ image: CGImage) async {
         guard let session else { return }
         do {
-            let fitted = StripRenderer.downscaled(image, covering: photoPixelSize)
-            let assetID = try store.saveAsset(fitted, in: session.recipe.id)
+            let (fitted, assetID) = try await savePicture(
+                image, covering: photoPixelSize, in: session.recipe.id
+            )
             standingBackdrop = .image(id: assetID)
             standingBackdropImage = fitted
             await restyle { $0.backdrop = .image(id: assetID) }
@@ -364,10 +365,9 @@ final class BoothModel {
     func setBackgroundImage(_ image: CGImage) async {
         guard let session else { return }
         do {
-            let fitted = StripRenderer.downscaled(
-                image, covering: shownTemplate.pixelSize(atDPI: 300)
+            let (_, assetID) = try await savePicture(
+                image, covering: shownTemplate.pixelSize(atDPI: 300), in: session.recipe.id
             )
-            let assetID = try store.saveAsset(fitted, in: session.recipe.id)
             await restyle { recipe in
                 var style = recipe.style ?? StripStyle()
                 style.background = .image(id: assetID)
@@ -395,16 +395,24 @@ final class BoothModel {
         defer { isBuilding = false }
         do {
             let trimmed = standingCaption.trimmingCharacters(in: .whitespacesAndNewlines)
-            var recipe = try store.save(
-                frames: runner.frames,
-                templateID: templateID,
-                caption: trimmed.isEmpty ? nil : standingCaption,
-                // Attached afterwards, once there is a package to copy it into —
-                // writing the standing id here would name an asset from a different strip.
-                backdrop: standingBackdropImage == nil ? standingBackdrop : nil,
-                faceFraming: standingFaceFraming
-            )
-            recipe = try carryBackdropPicture(onto: recipe)
+            let store = self.store
+            let frames = runner.frames
+            let templateID = self.templateID
+            let caption = trimmed.isEmpty ? nil : standingCaption
+            // Attached afterwards, once there is a package to copy it into —
+            // writing the standing id here would name an asset from a different strip.
+            let backdrop = standingBackdropImage == nil ? standingBackdrop : nil
+            let faceFraming = standingFaceFraming
+            var recipe = try await offMain {
+                try store.save(
+                    frames: frames,
+                    templateID: templateID,
+                    caption: caption,
+                    backdrop: backdrop,
+                    faceFraming: faceFraming
+                )
+            }
+            recipe = try await carryBackdropPicture(onto: recipe)
             let image = try await renderPreview(recipe)
             session = StripSession(recipe: recipe, image: image, store: store) { [weak self] recipe in
                 guard let self else { throw CancellationError() }
@@ -420,23 +428,42 @@ final class BoothModel {
 
     /// The standing backdrop's id names an asset inside the strip it was chosen
     /// on, so every strip needs its own copy to stay a self-contained folder (ADR-011, ADR-012).
-    private func carryBackdropPicture(onto recipe: StripRecipe) throws -> StripRecipe {
+    private func carryBackdropPicture(onto recipe: StripRecipe) async throws -> StripRecipe {
         guard case .image = standingBackdrop, let picture = standingBackdropImage else {
             return recipe
         }
-        var copied = recipe
-        copied.backdrop = .image(id: try store.saveAsset(picture, in: recipe.id))
-        try store.update(copied)
-        return copied
+        let store = self.store
+        return try await offMain {
+            var copied = recipe
+            copied.backdrop = .image(id: try store.saveAsset(picture, in: recipe.id))
+            try store.update(copied)
+            return copied
+        }
+    }
+
+    /// Shrinks a chosen picture and copies it into one strip's package.
+    private func savePicture(
+        _ image: CGImage, covering size: CGSize, in id: UUID
+    ) async throws -> (CGImage, UUID) {
+        let store = self.store
+        return try await offMain {
+            let fitted = StripRenderer.downscaled(image, covering: size)
+            return (fitted, try store.saveAsset(fitted, in: id))
+        }
     }
 
     /// Compositing a 600x1800 canvas is not main-thread work, so the render
     /// happens off the actor and only the finished image comes back.
     private func render(_ recipe: StripRecipe, scale: CGFloat) async throws -> CGImage {
         let renderer = self.renderer
-        return try await Task.detached(priority: .userInitiated) {
-            try renderer.render(recipe, scale: scale)
-        }.value
+        return try await offMain { try renderer.render(recipe, scale: scale) }
+    }
+
+    /// The one hop off the main actor for disk and image work: PNG encoding a
+    /// 1920x1080 frame, or decoding every recipe in the library, stalls the UI
+    /// (docs/conventions.md, Concurrency).
+    func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await Task.detached(priority: .userInitiated) { try work() }.value
     }
 
     private func renderPreview(_ recipe: StripRecipe) async throws -> CGImage {
