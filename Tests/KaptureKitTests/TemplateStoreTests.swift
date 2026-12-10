@@ -34,7 +34,7 @@ struct TemplateStoreTests {
     func roundTrip() throws {
         try withStore { store in
             let template = custom(id: "user-a", name: "Cream Wide")
-            let outcome = try store.install(template)
+            let outcome = try store.install(template, stripsInUse: 0)
             let loaded = try store.load()
             #expect(outcome == .added)
             #expect(loaded == [template])
@@ -45,7 +45,7 @@ struct TemplateStoreTests {
     func catalogueMerges() throws {
         try withStore { store in
             let template = custom(id: "user-a", name: "Cream Wide")
-            try store.install(template)
+            try store.install(template, stripsInUse: 0)
             let catalogue = try store.catalogue()
             #expect(catalogue.count == BuiltInTemplates.all.count + 1)
             #expect(catalogue["user-a"] == template)
@@ -58,8 +58,8 @@ struct TemplateStoreTests {
     @Test("installing the same id again replaces it and leaves one file")
     func replace() throws {
         try withStore { store in
-            try store.install(custom(id: "user-a", name: "First"))
-            let outcome = try store.install(custom(id: "user-a", name: "Second"))
+            try store.install(custom(id: "user-a", name: "First"), stripsInUse: 0)
+            let outcome = try store.install(custom(id: "user-a", name: "Second"), stripsInUse: 0)
             #expect(outcome == .replaced)
             let loaded = try store.load()
             #expect(loaded.count == 1)
@@ -76,7 +76,8 @@ struct TemplateStoreTests {
                         id: "classic-strip", name: "Impostor", frameCount: 4,
                         canvasSize: CGSize(width: 144, height: 432),
                         outerInset: 8, gutter: 6, footerHeight: 30
-                    )
+                    ),
+                    stripsInUse: 0
                 )
             }
             let loaded = try store.load()
@@ -95,7 +96,8 @@ struct TemplateStoreTests {
                         id: "user-a", name: "Empty", frameCount: 0,
                         canvasSize: CGSize(width: 144, height: 432),
                         outerInset: 8, gutter: 6, footerHeight: 30
-                    )
+                    ),
+                    stripsInUse: 0
                 )
             }
             let loaded = try store.load()
@@ -108,7 +110,7 @@ struct TemplateStoreTests {
     @Test("a file that does not decode is skipped, not fatal")
     func corruptFileSkipped() throws {
         try withStore { store in
-            try store.install(custom(id: "user-good", name: "Good"))
+            try store.install(custom(id: "user-good", name: "Good"), stripsInUse: 0)
             try Data("{ not a template".utf8)
                 .write(to: store.fileURL(for: "user-bad"))
             let loaded = try store.load()
@@ -139,9 +141,9 @@ struct TemplateStoreTests {
     @Test("templates come back in name order, ties broken on id")
     func sortedByName() throws {
         try withStore { store in
-            try store.install(custom(id: "user-c", name: "Zebra"))
-            try store.install(custom(id: "user-b", name: "Apple"))
-            try store.install(custom(id: "user-a", name: "Apple"))
+            try store.install(custom(id: "user-c", name: "Zebra"), stripsInUse: 0)
+            try store.install(custom(id: "user-b", name: "Apple"), stripsInUse: 0)
+            try store.install(custom(id: "user-a", name: "Apple"), stripsInUse: 0)
             let loaded = try store.load()
             #expect(loaded.map(\.id) == ["user-a", "user-b", "user-c"])
         }
@@ -150,10 +152,54 @@ struct TemplateStoreTests {
     @Test("removing a template deletes its file")
     func remove() throws {
         try withStore { store in
-            try store.install(custom(id: "user-a", name: "Cream Wide"))
+            try store.install(custom(id: "user-a", name: "Cream Wide"), stripsInUse: 0)
             try store.remove(id: "user-a")
             let loaded = try store.load()
             #expect(loaded.isEmpty)
+        }
+    }
+
+    private func custom(id: String, frameCount: Int) -> StripTemplate {
+        StripTemplate(
+            id: id, name: "Shots \(frameCount)", frameCount: frameCount,
+            canvasSize: CGSize(width: 144, height: 432),
+            outerInset: 8, gutter: 6, footerHeight: 30
+        )
+    }
+
+    @Test("a replacement keeping the shot count installs while strips use it")
+    func lockAllowsSameShotCount() throws {
+        try withStore { store in
+            try store.install(custom(id: "user-a", name: "First"), stripsInUse: 0)
+            let outcome = try store.install(custom(id: "user-a", name: "Second"), stripsInUse: 3)
+            #expect(outcome == .replaced)
+            let loaded = try store.load()
+            #expect(loaded.map(\.name) == ["Second"])
+        }
+    }
+
+    /// ADR-015: each strip naming the template would throw `frameCountMismatch`.
+    @Test("a different shot count with a strip in use throws and writes nothing")
+    func lockRefusesShotCountChange() throws {
+        try withStore { store in
+            try store.install(custom(id: "user-a", frameCount: 4), stripsInUse: 0)
+            let before = try Data(contentsOf: store.fileURL(for: "user-a"))
+            #expect(throws: TemplateImportError.shotCountLocked(id: "user-a", stripsInUse: 1)) {
+                try store.install(custom(id: "user-a", frameCount: 3), stripsInUse: 1)
+            }
+            let after = try Data(contentsOf: store.fileURL(for: "user-a"))
+            #expect(after == before)
+        }
+    }
+
+    @Test("a different shot count with no strip in use replaces")
+    func lockIdleWithoutStrips() throws {
+        try withStore { store in
+            try store.install(custom(id: "user-a", frameCount: 4), stripsInUse: 0)
+            let outcome = try store.install(custom(id: "user-a", frameCount: 3), stripsInUse: 0)
+            #expect(outcome == .replaced)
+            let loaded = try store.load()
+            #expect(loaded.map(\.frameCount) == [3])
         }
     }
 

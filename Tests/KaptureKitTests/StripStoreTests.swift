@@ -312,4 +312,63 @@ struct StripStoreTests {
             ))
         }
     }
+
+    @Test("templateUsage counts saved strips by template id")
+    func templateUsageCounts() throws {
+        try withStore { store in
+            try store.save(frames: makeFrames(), templateID: "classic-strip")
+            try store.save(frames: makeFrames(), templateID: "user-a")
+            try store.save(frames: makeFrames(), templateID: "user-a")
+            let usage = try store.templateUsage()
+            #expect(usage == ["classic-strip": 1, "user-a": 2])
+        }
+    }
+
+    @Test("templateUsage of a store with no Strips folder is empty")
+    func templateUsageFresh() throws {
+        try withStore { store in
+            let usage = try store.templateUsage()
+            #expect(usage.isEmpty)
+        }
+    }
+
+    /// The count refuses a removal and a shot-count change, so an unreadable
+    /// library must not read as one nobody uses.
+    @Test("templateUsage throws when Strips cannot be listed")
+    func templateUsageUnreadable() throws {
+        try withStore { store in
+            try store.save(frames: makeFrames(), templateID: "user-a")
+            let path = store.stripsURL.path(percentEncoded: false)
+            try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: path)
+            defer {
+                try? FileManager.default.setAttributes(
+                    [.posixPermissions: 0o755], ofItemAtPath: path
+                )
+            }
+            #expect(throws: (any Error).self) {
+                try store.templateUsage()
+            }
+        }
+    }
+
+    /// `BoothModel` saves from a detached task so the PNG encode stays off the
+    /// main actor. This does not compile unless `CaptureFrame` is `Sendable`.
+    @Test("frames saved from a detached task load back pixel-exact")
+    func saveOffMainActor() async throws {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appending(path: "KaptureTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = StripStore(root: root)
+        let frames = makeFrames()
+
+        let recipe = try await Task.detached {
+            try store.save(frames: frames, templateID: "classic-strip")
+        }.value
+
+        let loaded = try store.loadFrames(for: recipe)
+        #expect(loaded.count == 4)
+        for (original, restored) in zip(frames, loaded) {
+            #expect(TestImage.pixels(restored) == TestImage.pixels(original.image))
+        }
+    }
 }

@@ -5,6 +5,16 @@ public enum RecipeRenderError: Error, Equatable {
     case unknownTemplate(String)
 }
 
+extension RecipeRenderError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .unknownTemplate(let id):
+            "This strip uses the template “\(id)”, which is no longer installed. "
+                + "Import it again to show the strip."
+        }
+    }
+}
+
 /// The payoff for ADR-003 — nothing was baked, so a strip can be re-rendered
 /// at any size, with any template, forever.
 public struct RecipeRenderer: Sendable {

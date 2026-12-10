@@ -44,7 +44,7 @@ enum DemoMode {
             await exportStrip(model)
         case "templates":
             model.templateID = BuiltInTemplates.gridQuad.id
-            model.editTemplate()
+            await model.editTemplate()
         default:
             break
         }

@@ -8,6 +8,22 @@ public enum StripRenderError: Error, Equatable {
     case missingBackgroundImage(UUID)
 }
 
+extension StripRenderError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .invalidTemplate:
+            "This layout leaves no room for the photos. Pick another template."
+        case .frameCountMismatch(let expected, let actual):
+            "This layout holds \(expected) photos and the strip has \(actual). "
+                + "Pick a template that holds \(actual)."
+        case .contextCreationFailed:
+            "There was not enough memory to draw this strip. Close other apps and try again."
+        case .missingBackgroundImage:
+            "The picture behind this strip is missing. Choose it again."
+        }
+    }
+}
+
 /// Draws frames into a template. Pure CoreGraphics, no AppKit, no camera, so
 /// every layout decision in the app is unit-testable without hardware.
 public struct StripRenderer {

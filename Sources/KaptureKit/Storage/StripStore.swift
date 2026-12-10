@@ -6,6 +6,26 @@ public enum StripStoreError: Error, Equatable {
     case missingFrame(UUID)
     case frameIndexOutOfRange(Int)
     case missingAsset(UUID)
+    /// `recipe.json` is there but does not decode. Carries the field that failed.
+    case unreadableRecipe(String)
+}
+
+extension StripStoreError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .notFound:
+            "This strip is no longer in the library. Shoot a new one."
+        case .missingFrame:
+            "A photo in this strip is missing from its folder. Redo that shot."
+        case .frameIndexOutOfRange(let index):
+            "This strip has no shot \(index + 1). Redo one of the shots it holds."
+        case .missingAsset:
+            "The picture behind this strip is missing. Choose it again."
+        case .unreadableRecipe(let detail):
+            "This strip's settings file cannot be read. \(detail) "
+                + "Restore the strip's folder from a backup."
+        }
+    }
 }
 
 /// Strips on disk. One strip is one package directory holding its recipe and
@@ -169,7 +189,11 @@ public struct StripStore: Sendable {
         guard let data = try? Data(contentsOf: url) else {
             throw StripStoreError.notFound(id)
         }
-        return try RecipeCoding.decoder().decode(StripRecipe.self, from: data)
+        do {
+            return try RecipeCoding.decoder().decode(StripRecipe.self, from: data)
+        } catch let error as DecodingError {
+            throw StripStoreError.unreadableRecipe(TemplateImport.describe(error))
+        }
     }
 
     /// Frames in `recipe.frameIDs` order, ready to hand to the renderer.
@@ -186,26 +210,45 @@ public struct StripStore: Sendable {
     /// Every stored strip, newest first. Packages that fail to decode are
     /// skipped rather than fatal: one bad strip must not hide the rest.
     public func listRecipes() throws -> [StripRecipe] {
-        let manager = FileManager.default
-        guard let contents = try? manager.contentsOfDirectory(
+        guard let contents = try? FileManager.default.contentsOfDirectory(
             at: stripsURL, includingPropertiesForKeys: nil
         ) else {
             return []
         }
-        return contents
-            .filter { $0.pathExtension == Self.packageExtension }
-            .compactMap { url in
-                guard let data = try? Data(contentsOf: url.appending(path: "recipe.json")) else {
-                    return nil
-                }
-                return try? RecipeCoding.decoder().decode(StripRecipe.self, from: data)
-            }
+        return Self.recipes(in: contents)
             // Ties break on id so the order is total — an arbitrary order for
             // equal keys is a flake waiting for a fast machine.
             .sorted {
                 $0.createdAt == $1.createdAt
                     ? $0.id.uuidString < $1.id.uuidString
                     : $0.createdAt > $1.createdAt
+            }
+    }
+
+    /// How many stored strips name each template id. Unlike `listRecipes()`,
+    /// a `Strips/` that exists and cannot be listed throws: this count is what
+    /// guards a template's removal and its shot count, so it MUST NOT fail open.
+    public func templateUsage() throws -> [String: Int] {
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: stripsURL.path(percentEncoded: false)) else {
+            return [:]
+        }
+        let contents = try manager.contentsOfDirectory(
+            at: stripsURL, includingPropertiesForKeys: nil
+        )
+        return Self.recipes(in: contents).reduce(into: [:]) { usage, recipe in
+            usage[recipe.templateID, default: 0] += 1
+        }
+    }
+
+    private static func recipes(in contents: [URL]) -> [StripRecipe] {
+        contents
+            .filter { $0.pathExtension == packageExtension }
+            .compactMap { url in
+                guard let data = try? Data(contentsOf: url.appending(path: "recipe.json")) else {
+                    return nil
+                }
+                return try? RecipeCoding.decoder().decode(StripRecipe.self, from: data)
             }
     }
 

@@ -22,6 +22,9 @@ public enum TemplateImportError: Error, Equatable {
     case imageBackground
     /// The chrome eats the canvas and there is no room left for the photos.
     case noRoomForPhotos
+    /// A replacement that changes the shot count of a template stored strips
+    /// still name. Each would stop rendering (ADR-015).
+    case shotCountLocked(id: String, stripsInUse: Int)
 }
 
 extension TemplateImportError: LocalizedError {
@@ -55,6 +58,10 @@ extension TemplateImportError: LocalizedError {
             "A template cannot carry a picture background. The picture belongs to one strip."
         case .noRoomForPhotos:
             "The border, gutter and footer leave no room for the photos."
+        case .shotCountLocked(let id, let count):
+            (count == 1 ? "1 strip uses" : "\(count) strips use")
+                + " the template \"\(id)\", so its number of photos cannot change. "
+                + "Give the file a different id to import it alongside."
         }
     }
 }
@@ -131,7 +138,8 @@ public enum TemplateImport {
 
     /// Names the field that went wrong. `DecodingError.localizedDescription`
     /// says only "the data couldn't be read because it is missing" — no help to someone editing in TextEdit.
-    private static func describe(_ error: DecodingError) -> String {
+    /// `StripStore.load` uses it too, for a `recipe.json` that does not decode.
+    static func describe(_ error: DecodingError) -> String {
         switch error {
         case .keyNotFound(let key, _):
             "It has no \"\(key.stringValue)\"."

@@ -43,7 +43,8 @@ final class BoothModel {
     private(set) var userTemplates: [StripTemplate] = []
 
     private(set) var cameraStatus: CameraStatus = .starting
-    private(set) var strip: RenderedStrip?
+    /// The strip on screen, if any. Every edit, retake and refresh goes through it.
+    private(set) var session: StripSession?
     private(set) var isBuilding = false
     /// So the viewport shows the camera rather than the strip while retaking.
     private(set) var retakingFrame: Int?
@@ -94,10 +95,6 @@ final class BoothModel {
     @ObservationIgnored var shareToken: ShareToken?
     @ObservationIgnored var sharedRecipe: UUID?
 
-    /// Guards against an out-of-order render: dragging a colour emits a stream of
-    /// edits, and a slow one landing after a fast one would show a stale strip.
-    @ObservationIgnored private var renderGeneration = 0
-
     /// The running queue, held so anything can stop it.
     @ObservationIgnored private var queue: Task<Void, Never>?
 
@@ -134,6 +131,13 @@ final class BoothModel {
     @ObservationIgnored private let masks = PersonMaskStore()
     /// Faces found once per frame, for the same reason.
     @ObservationIgnored private let faces = FaceStore()
+
+    /// The intended recipe beside the last image that rendered. Nil until the
+    /// first render lands.
+    var strip: RenderedStrip? {
+        guard let session, let image = session.image else { return nil }
+        return RenderedStrip(recipe: session.recipe, image: image)
+    }
 
     /// Templates are addressed by id so the picker selects one rather than
     /// editing the selected one's identity.
@@ -218,7 +222,7 @@ final class BoothModel {
 
     /// Runs the sequence, stores the frames, and renders the strip.
     func capture() async {
-        strip = nil
+        session = nil
         errorMessage = nil
         runner.reset()
 
@@ -287,10 +291,11 @@ final class BoothModel {
     /// Fitted to the photo band, not the canvas — unlike `setBackgroundImage`,
     /// a backdrop composites inside one photograph, not across the paper.
     func setBackdropImage(_ image: CGImage) async {
-        guard let current = strip else { return }
+        guard let session else { return }
         do {
-            let fitted = StripRenderer.downscaled(image, covering: photoPixelSize)
-            let assetID = try store.saveAsset(fitted, in: current.recipe.id)
+            let (fitted, assetID) = try await savePicture(
+                image, covering: photoPixelSize, in: session.recipe.id
+            )
             standingBackdrop = .image(id: assetID)
             standingBackdropImage = fitted
             await restyle { $0.backdrop = .image(id: assetID) }
@@ -308,7 +313,7 @@ final class BoothModel {
     }
 
     func retake() {
-        strip = nil
+        session = nil
         retakingFrame = nil
         runner.reset()
     }
@@ -321,20 +326,23 @@ final class BoothModel {
         await restyle { $0.templateID = id }
     }
 
-    /// The one path from an edited recipe to a visible, saved strip — the single
-    /// place that knows how to re-render and persist.
+    /// The one path from an edited recipe to a visible, saved strip. The
+    /// session applies the edit before it renders, so overlapping edits stack.
     func restyle(_ mutate: (inout StripRecipe) -> Void) async {
-        guard let current = strip else { return }
-        var recipe = current.recipe
-        mutate(&recipe)
-        guard recipe != current.recipe else { return }
-        await present(recipe, persisting: true)
+        guard let session else { return }
+        do {
+            try await session.edit(mutate)
+        } catch {
+            // The previously shown strip stays up; blanking on a failed edit
+            // would lose work that is still on disk.
+            errorMessage = error.localizedDescription
+        }
     }
 
-    /// Rewritten by `replaceFrame` rather than `present`, because the new
-    /// frame has to reach disk before a recipe can name it.
+    /// The session swaps the frame against its intended recipe, so an edit
+    /// made during the countdown survives the retake.
     func retakeFrame(_ index: Int) async {
-        guard let current = strip, retakingFrame == nil else { return }
+        guard let session, retakingFrame == nil else { return }
         errorMessage = nil
         retakingFrame = index
         defer { retakingFrame = nil }
@@ -343,9 +351,10 @@ final class BoothModel {
             if case .failed(let message) = runner.state { errorMessage = message }
             return
         }
+        // Dismissed during the countdown: the shot belongs to no strip.
+        guard self.session === session else { return }
         do {
-            let recipe = try store.replaceFrame(frame.image, at: index, in: current.recipe)
-            await present(recipe, persisting: false)
+            try await session.replaceFrame(frame.image, at: index)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -354,12 +363,11 @@ final class BoothModel {
     /// Copied rather than referenced (ADR-012), so moving or deleting the
     /// original cannot break a strip that already exists.
     func setBackgroundImage(_ image: CGImage) async {
-        guard let current = strip else { return }
+        guard let session else { return }
         do {
-            let fitted = StripRenderer.downscaled(
-                image, covering: shownTemplate.pixelSize(atDPI: 300)
+            let (_, assetID) = try await savePicture(
+                image, covering: shownTemplate.pixelSize(atDPI: 300), in: session.recipe.id
             )
-            let assetID = try store.saveAsset(fitted, in: current.recipe.id)
             await restyle { recipe in
                 var style = recipe.style ?? StripStyle()
                 style.background = .image(id: assetID)
@@ -371,26 +379,13 @@ final class BoothModel {
     }
 
     /// A template edit changes what a recipe *means*, not what it says, so
-    /// `restyle` sees no difference. Nothing is persisted: disk is already correct.
+    /// `restyle` sees no difference. Disk is already correct unless this
+    /// supersedes an edit that never got written, which the session then writes.
     func refreshStrip() async {
-        guard let recipe = strip?.recipe else { return }
-        await present(recipe, persisting: false)
-    }
-
-    /// Renders, optionally persists, and shows. The generation guard lives here
-    /// so no edit path can skip it.
-    private func present(_ recipe: StripRecipe, persisting: Bool) async {
-        renderGeneration &+= 1
-        let generation = renderGeneration
+        guard let session else { return }
         do {
-            let image = try await render(recipe, scale: Self.previewScale)
-            // A newer edit has already started; its render is the one to show.
-            guard generation == renderGeneration else { return }
-            if persisting { try store.update(recipe) }
-            strip = RenderedStrip(recipe: recipe, image: image)
+            try await session.refresh()
         } catch {
-            // The previously shown strip stays up; blanking on a failed edit
-            // would lose work that is still on disk.
             errorMessage = error.localizedDescription
         }
     }
@@ -400,18 +395,29 @@ final class BoothModel {
         defer { isBuilding = false }
         do {
             let trimmed = standingCaption.trimmingCharacters(in: .whitespacesAndNewlines)
-            var recipe = try store.save(
-                frames: runner.frames,
-                templateID: templateID,
-                caption: trimmed.isEmpty ? nil : standingCaption,
-                // Attached afterwards, once there is a package to copy it into —
-                // writing the standing id here would name an asset from a different strip.
-                backdrop: standingBackdropImage == nil ? standingBackdrop : nil,
-                faceFraming: standingFaceFraming
-            )
-            recipe = try carryBackdropPicture(onto: recipe)
-            let image = try await render(recipe, scale: Self.previewScale)
-            strip = RenderedStrip(recipe: recipe, image: image)
+            let store = self.store
+            let frames = runner.frames
+            let templateID = self.templateID
+            let caption = trimmed.isEmpty ? nil : standingCaption
+            // Attached afterwards, once there is a package to copy it into —
+            // writing the standing id here would name an asset from a different strip.
+            let backdrop = standingBackdropImage == nil ? standingBackdrop : nil
+            let faceFraming = standingFaceFraming
+            var recipe = try await offMain {
+                try store.save(
+                    frames: frames,
+                    templateID: templateID,
+                    caption: caption,
+                    backdrop: backdrop,
+                    faceFraming: faceFraming
+                )
+            }
+            recipe = try await carryBackdropPicture(onto: recipe)
+            let image = try await renderPreview(recipe)
+            session = StripSession(recipe: recipe, image: image, store: store) { [weak self] recipe in
+                guard let self else { throw CancellationError() }
+                return try await self.renderPreview(recipe)
+            }
             // Withdrawn here, not when the run started, so a guest scanning at
             // the end of a hold keeps the whole next run to finish.
             share(recipe)
@@ -422,23 +428,46 @@ final class BoothModel {
 
     /// The standing backdrop's id names an asset inside the strip it was chosen
     /// on, so every strip needs its own copy to stay a self-contained folder (ADR-011, ADR-012).
-    private func carryBackdropPicture(onto recipe: StripRecipe) throws -> StripRecipe {
+    private func carryBackdropPicture(onto recipe: StripRecipe) async throws -> StripRecipe {
         guard case .image = standingBackdrop, let picture = standingBackdropImage else {
             return recipe
         }
-        var copied = recipe
-        copied.backdrop = .image(id: try store.saveAsset(picture, in: recipe.id))
-        try store.update(copied)
-        return copied
+        let store = self.store
+        return try await offMain {
+            var copied = recipe
+            copied.backdrop = .image(id: try store.saveAsset(picture, in: recipe.id))
+            try store.update(copied)
+            return copied
+        }
+    }
+
+    /// Shrinks a chosen picture and copies it into one strip's package.
+    private func savePicture(
+        _ image: CGImage, covering size: CGSize, in id: UUID
+    ) async throws -> (CGImage, UUID) {
+        let store = self.store
+        return try await offMain {
+            let fitted = StripRenderer.downscaled(image, covering: size)
+            return (fitted, try store.saveAsset(fitted, in: id))
+        }
     }
 
     /// Compositing a 600x1800 canvas is not main-thread work, so the render
     /// happens off the actor and only the finished image comes back.
     private func render(_ recipe: StripRecipe, scale: CGFloat) async throws -> CGImage {
         let renderer = self.renderer
-        return try await Task.detached(priority: .userInitiated) {
-            try renderer.render(recipe, scale: scale)
-        }.value
+        return try await offMain { try renderer.render(recipe, scale: scale) }
+    }
+
+    /// The one hop off the main actor for disk and image work: PNG encoding a
+    /// 1920x1080 frame, or decoding every recipe in the library, stalls the UI
+    /// (docs/conventions.md, Concurrency).
+    func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await Task.detached(priority: .userInitiated) { try work() }.value
+    }
+
+    private func renderPreview(_ recipe: StripRecipe) async throws -> CGImage {
+        try await render(recipe, scale: Self.previewScale)
     }
 
     /// Enough resolution for a Retina display without paying for a print.
