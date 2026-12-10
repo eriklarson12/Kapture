@@ -56,7 +56,8 @@ extension BoothModel {
             // refused before anything reaches disk.
             let data = try TemplateImport.encode(template)
             try data.write(to: url)
-            try templateStore.install(template)
+            // `derived` mints a fresh id, so no strip can be naming it yet.
+            try templateStore.install(template, stripsInUse: 0)
             reloadTemplates()
             report("Saved \u{201C}\(template.name)\u{201D}. It is in the template list.")
         } catch {
@@ -81,9 +82,9 @@ extension BoothModel {
     func importTemplate(at url: URL) async {
         do {
             let template = try TemplateImport.decode(try Data(contentsOf: url))
-            let outcome = try templateStore.install(template)
+            let affected = try stripsUsing(template.id)
+            let outcome = try templateStore.install(template, stripsInUse: affected)
             reloadTemplates()
-            let affected = stripsUsing(template.id)
             switch outcome {
             case .added:
                 report("Added \u{201C}\(template.name)\u{201D}.")
@@ -107,7 +108,7 @@ extension BoothModel {
     func removeTemplate() async {
         guard let template = userTemplates.first(where: { $0.id == templateID }) else { return }
         do {
-            let inUse = stripsUsing(template.id)
+            let inUse = try stripsUsing(template.id)
             guard inUse == 0 else {
                 errorMessage = "\u{201C}\(template.name)\u{201D} cannot be removed. "
                     + (inUse == 1
@@ -130,21 +131,29 @@ extension BoothModel {
     func editTemplate() {
         let selected = templates[templateID] ?? BuiltInTemplates.classicStrip
         let isBuiltIn = BuiltInTemplates.byID[selected.id] != nil
-        editingTemplate = TemplateEdit(
-            template: isBuiltIn
-                ? selected.derived(name: "\(selected.name) Copy")
-                : selected,
-            // A copy has no id on disk yet, so nothing can be naming it.
-            stripsInUse: isBuiltIn ? 0 : stripsUsing(selected.id),
-            isCopy: isBuiltIn
-        )
+        do {
+            editingTemplate = TemplateEdit(
+                template: isBuiltIn
+                    ? selected.derived(name: "\(selected.name) Copy")
+                    : selected,
+                // A copy has no id on disk yet, so nothing can be naming it.
+                stripsInUse: isBuiltIn ? 0 : try stripsUsing(selected.id),
+                isCopy: isBuiltIn
+            )
+        } catch {
+            // Without the count the shot count cannot be locked, so the
+            // editor does not open.
+            errorMessage = error.localizedDescription
+        }
     }
 
     /// A shown strip naming it is re-rendered here: a template edit changes
     /// what a recipe *means*, not what it says, so `restyle` wouldn't notice.
     func applyEdit(_ edit: TemplateEdit) async {
         do {
-            try templateStore.install(edit.template)
+            try templateStore.install(
+                edit.template, stripsInUse: try stripsUsing(edit.template.id)
+            )
             reloadTemplates()
             let name = "\u{201C}\(edit.template.name)\u{201D}"
 
@@ -173,9 +182,9 @@ extension BoothModel {
         }
     }
 
-    /// A listing that can't be read counts as none: refusing to tidy up because
-    /// the directory is unreadable would be the wrong failure.
-    func stripsUsing(_ id: String) -> Int {
-        ((try? store.listRecipes()) ?? []).filter { $0.templateID == id }.count
+    /// Throws rather than counting an unreadable library as empty: this count
+    /// is what refuses a removal or a shot-count change (ADR-014, ADR-015).
+    func stripsUsing(_ id: String) throws -> Int {
+        try store.templateUsage()[id] ?? 0
     }
 }

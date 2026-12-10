@@ -186,26 +186,45 @@ public struct StripStore: Sendable {
     /// Every stored strip, newest first. Packages that fail to decode are
     /// skipped rather than fatal: one bad strip must not hide the rest.
     public func listRecipes() throws -> [StripRecipe] {
-        let manager = FileManager.default
-        guard let contents = try? manager.contentsOfDirectory(
+        guard let contents = try? FileManager.default.contentsOfDirectory(
             at: stripsURL, includingPropertiesForKeys: nil
         ) else {
             return []
         }
-        return contents
-            .filter { $0.pathExtension == Self.packageExtension }
-            .compactMap { url in
-                guard let data = try? Data(contentsOf: url.appending(path: "recipe.json")) else {
-                    return nil
-                }
-                return try? RecipeCoding.decoder().decode(StripRecipe.self, from: data)
-            }
+        return Self.recipes(in: contents)
             // Ties break on id so the order is total — an arbitrary order for
             // equal keys is a flake waiting for a fast machine.
             .sorted {
                 $0.createdAt == $1.createdAt
                     ? $0.id.uuidString < $1.id.uuidString
                     : $0.createdAt > $1.createdAt
+            }
+    }
+
+    /// How many stored strips name each template id. Unlike `listRecipes()`,
+    /// a `Strips/` that exists and cannot be listed throws: this count is what
+    /// guards a template's removal and its shot count, so it MUST NOT fail open.
+    public func templateUsage() throws -> [String: Int] {
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: stripsURL.path(percentEncoded: false)) else {
+            return [:]
+        }
+        let contents = try manager.contentsOfDirectory(
+            at: stripsURL, includingPropertiesForKeys: nil
+        )
+        return Self.recipes(in: contents).reduce(into: [:]) { usage, recipe in
+            usage[recipe.templateID, default: 0] += 1
+        }
+    }
+
+    private static func recipes(in contents: [URL]) -> [StripRecipe] {
+        contents
+            .filter { $0.pathExtension == packageExtension }
+            .compactMap { url in
+                guard let data = try? Data(contentsOf: url.appending(path: "recipe.json")) else {
+                    return nil
+                }
+                return try? RecipeCoding.decoder().decode(StripRecipe.self, from: data)
             }
     }
 

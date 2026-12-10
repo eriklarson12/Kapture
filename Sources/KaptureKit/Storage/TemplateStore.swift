@@ -54,14 +54,24 @@ public struct TemplateStore: Sendable {
 
     /// Validates, then writes. `TemplateImport.encode` is what validates, so a
     /// caller cannot install something the importer would have refused.
+    ///
+    /// `stripsInUse` is how many stored strips name `template.id`. While it is
+    /// above zero, a replacement MUST keep the shot count (ADR-015).
     @discardableResult
-    public func install(_ template: StripTemplate) throws -> TemplateInstall {
+    public func install(_ template: StripTemplate, stripsInUse: Int) throws -> TemplateInstall {
         let data = try TemplateImport.encode(template)
+        let url = fileURL(for: template.id)
+        let existed = FileManager.default.fileExists(atPath: url.path(percentEncoded: false))
+        // A file that no longer decodes is already rendering nothing, so it
+        // has no shot count left to protect.
+        if existed, stripsInUse > 0,
+           let current = try? TemplateImport.decode(Data(contentsOf: url)),
+           current.frameCount != template.frameCount {
+            throw TemplateImportError.shotCountLocked(id: template.id, stripsInUse: stripsInUse)
+        }
         try FileManager.default.createDirectory(
             at: templatesURL, withIntermediateDirectories: true
         )
-        let url = fileURL(for: template.id)
-        let existed = FileManager.default.fileExists(atPath: url.path(percentEncoded: false))
         // One small file needs no staging directory of its own; `.atomic`
         // already writes aside and renames.
         try data.write(to: url, options: .atomic)

@@ -312,4 +312,42 @@ struct StripStoreTests {
             ))
         }
     }
+
+    @Test("templateUsage counts saved strips by template id")
+    func templateUsageCounts() throws {
+        try withStore { store in
+            try store.save(frames: makeFrames(), templateID: "classic-strip")
+            try store.save(frames: makeFrames(), templateID: "user-a")
+            try store.save(frames: makeFrames(), templateID: "user-a")
+            let usage = try store.templateUsage()
+            #expect(usage == ["classic-strip": 1, "user-a": 2])
+        }
+    }
+
+    @Test("templateUsage of a store with no Strips folder is empty")
+    func templateUsageFresh() throws {
+        try withStore { store in
+            let usage = try store.templateUsage()
+            #expect(usage.isEmpty)
+        }
+    }
+
+    /// The count refuses a removal and a shot-count change, so an unreadable
+    /// library must not read as one nobody uses.
+    @Test("templateUsage throws when Strips cannot be listed")
+    func templateUsageUnreadable() throws {
+        try withStore { store in
+            try store.save(frames: makeFrames(), templateID: "user-a")
+            let path = store.stripsURL.path(percentEncoded: false)
+            try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: path)
+            defer {
+                try? FileManager.default.setAttributes(
+                    [.posixPermissions: 0o755], ofItemAtPath: path
+                )
+            }
+            #expect(throws: (any Error).self) {
+                try store.templateUsage()
+            }
+        }
+    }
 }

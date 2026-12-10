@@ -156,7 +156,9 @@ struct InspectorView: View {
         }
         .formStyle(.grouped)
         .monospacedDigit()
-        .disabled(model.isRunning)
+        // A retake re-enables the runner before its frame reaches disk, and an
+        // edit in that gap would name the frame being replaced.
+        .disabled(model.isRunning || model.retakingFrame != nil)
     }
 
     /// Import, save and remove, next to the list they act on rather than in
