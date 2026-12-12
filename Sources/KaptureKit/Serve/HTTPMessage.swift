@@ -9,6 +9,7 @@ public enum HTTPStatus: Int, Equatable, Sendable {
     case methodNotAllowed = 405
     case headersTooLarge = 431
     case serverError = 500
+    case serviceUnavailable = 503
 
     public var reason: String {
         switch self {
@@ -18,6 +19,7 @@ public enum HTTPStatus: Int, Equatable, Sendable {
         case .methodNotAllowed: "Method Not Allowed"
         case .headersTooLarge: "Request Header Fields Too Large"
         case .serverError: "Internal Server Error"
+        case .serviceUnavailable: "Service Unavailable"
         }
     }
 }

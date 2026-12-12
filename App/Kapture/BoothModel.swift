@@ -91,6 +91,8 @@ final class BoothModel {
     var shareError: String?
 
     @ObservationIgnored var server: StripServer?
+    /// One render per asset for the shared strip, however many phones ask.
+    @ObservationIgnored var shareCache: ShareRenderCache?
     @ObservationIgnored var sharePort: UInt16?
     @ObservationIgnored var shareToken: ShareToken?
     @ObservationIgnored var sharedRecipe: UUID?
@@ -202,6 +204,8 @@ final class BoothModel {
     func reloadTemplates() {
         do {
             userTemplates = try templateStore.load()
+            // The shared recipe is unchanged, but what it draws may not be.
+            shareCache?.invalidate()
         } catch {
             errorMessage = error.localizedDescription
         }

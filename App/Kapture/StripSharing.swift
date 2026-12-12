@@ -14,6 +14,12 @@ extension BoothModel {
             return await self.respond(to: request)
         }
         self.server = server
+        if shareCache == nil {
+            shareCache = ShareRenderCache { [weak self] recipe, asset in
+                guard let self else { throw CancellationError() }
+                return try await self.renderForSharing(recipe, asset)
+            }
+        }
 
         do {
             sharePort = try await server.start()
@@ -34,6 +40,7 @@ extension BoothModel {
 
     func stopSharing() {
         server?.stop()
+        shareCache?.invalidate()
         isSharing = false
         sharePort = nil
         shareToken = nil
@@ -85,12 +92,24 @@ extension BoothModel {
             case .page:
                 return .html(SharePage.html(token: route.token, caption: recipe.caption))
             case .png:
-                return HTTPResponse(contentType: "image/png", body: try await png(of: recipe))
+                return HTTPResponse(contentType: "image/png", body: try await shared(recipe, .png))
             case .gif:
-                return HTTPResponse(contentType: "image/gif", body: try await gif(of: recipe))
+                return HTTPResponse(contentType: "image/gif", body: try await shared(recipe, .gif))
             }
         } catch {
             return .text("That strip could not be rendered.", status: .serverError)
+        }
+    }
+
+    private func shared(_ recipe: StripRecipe, _ asset: ShareAsset) async throws -> Data {
+        guard let shareCache else { throw CancellationError() }
+        return try await shareCache.data(for: recipe, asset)
+    }
+
+    private func renderForSharing(_ recipe: StripRecipe, _ asset: ShareAsset) async throws -> Data {
+        switch asset {
+        case .png: try await png(of: recipe)
+        case .gif: try await gif(of: recipe)
         }
     }
 
