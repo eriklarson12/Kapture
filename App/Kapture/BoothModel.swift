@@ -48,7 +48,10 @@ final class BoothModel {
     private(set) var isBuilding = false
     /// So the viewport shows the camera rather than the strip while retaking.
     private(set) var retakingFrame: Int?
-    var isExporting = false
+    /// Written by `StripExport.swift`. A count, so overlapping exports keep
+    /// the controls disabled until the last one ends.
+    var exportsInFlight = 0
+    var isExporting: Bool { exportsInFlight > 0 }
     /// A copy leaves no panel and no file, so the menu item says it happened
     /// for a moment. Nothing else would.
     var didCopy = false
@@ -91,6 +94,8 @@ final class BoothModel {
     var shareError: String?
 
     @ObservationIgnored var server: StripServer?
+    /// One render per asset for the shared strip, however many phones ask.
+    @ObservationIgnored var shareCache: ShareRenderCache?
     @ObservationIgnored var sharePort: UInt16?
     @ObservationIgnored var shareToken: ShareToken?
     @ObservationIgnored var sharedRecipe: UUID?
@@ -202,6 +207,8 @@ final class BoothModel {
     func reloadTemplates() {
         do {
             userTemplates = try templateStore.load()
+            // The shared recipe is unchanged, but what it draws may not be.
+            shareCache?.invalidate()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -308,7 +315,7 @@ final class BoothModel {
     /// `RecipeRenderer` shrinks a frame to for a PDF.
     private var photoPixelSize: CGSize {
         let template = shownTemplate
-        let scale = template.scale(forDPI: 300)
+        let scale = template.scale(forDPI: ExportSettings.standard.dpi)
         return CGSize(width: template.photoWidth * scale, height: template.photoHeight * scale)
     }
 
@@ -366,7 +373,8 @@ final class BoothModel {
         guard let session else { return }
         do {
             let (_, assetID) = try await savePicture(
-                image, covering: shownTemplate.pixelSize(atDPI: 300), in: session.recipe.id
+                image, covering: shownTemplate.pixelSize(atDPI: ExportSettings.standard.dpi),
+                in: session.recipe.id
             )
             await restyle { recipe in
                 var style = recipe.style ?? StripStyle()

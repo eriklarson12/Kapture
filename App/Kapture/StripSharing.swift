@@ -14,6 +14,12 @@ extension BoothModel {
             return await self.respond(to: request)
         }
         self.server = server
+        if shareCache == nil {
+            shareCache = ShareRenderCache { [weak self] recipe, asset in
+                guard let self else { throw CancellationError() }
+                return try await self.renderForSharing(recipe, asset)
+            }
+        }
 
         do {
             sharePort = try await server.start()
@@ -34,6 +40,7 @@ extension BoothModel {
 
     func stopSharing() {
         server?.stop()
+        shareCache?.invalidate()
         isSharing = false
         sharePort = nil
         shareToken = nil
@@ -85,30 +92,29 @@ extension BoothModel {
             case .page:
                 return .html(SharePage.html(token: route.token, caption: recipe.caption))
             case .png:
-                return HTTPResponse(contentType: "image/png", body: try await png(of: recipe))
+                return HTTPResponse(contentType: "image/png", body: try await shared(recipe, .png))
             case .gif:
-                return HTTPResponse(contentType: "image/gif", body: try await gif(of: recipe))
+                return HTTPResponse(contentType: "image/gif", body: try await shared(recipe, .gif))
             }
         } catch {
             return .text("That strip could not be rendered.", status: .serverError)
         }
     }
 
-    /// The same 300 dpi render the save panel writes, so what a phone keeps is
-    /// what the Mac would have exported.
-    private func png(of recipe: StripRecipe) async throws -> Data {
-        let renderer = self.renderer
-        let scale = try renderer.template(for: recipe).scale(forDPI: StripExport.dpi)
-        return try await Task.detached(priority: .userInitiated) {
-            try ImageCodec.encodePNG(renderer.render(recipe, scale: scale), dpi: StripExport.dpi)
-        }.value
+    private func shared(_ recipe: StripRecipe, _ asset: ShareAsset) async throws -> Data {
+        guard let shareCache else { throw CancellationError() }
+        return try await shareCache.data(for: recipe, asset)
     }
 
-    private func gif(of recipe: StripRecipe) async throws -> Data {
+    /// The same 300 dpi render the save panel writes, so what a phone keeps is
+    /// what the Mac would have exported.
+    private func renderForSharing(_ recipe: StripRecipe, _ asset: ShareAsset) async throws -> Data {
         let renderer = self.renderer
-        return try await Task.detached(priority: .userInitiated) {
-            let frames = try renderer.renderFrames(recipe, height: StripExport.gifHeight)
-            return try ImageCodec.encodeGIF(frames, delaySeconds: StripExport.gifDelay)
-        }.value
+        return try await offMain {
+            switch asset {
+            case .png: try renderer.pngData(recipe)
+            case .gif: try renderer.gifData(recipe)
+            }
+        }
     }
 }

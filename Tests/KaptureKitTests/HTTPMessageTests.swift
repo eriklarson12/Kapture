@@ -125,6 +125,18 @@ struct HTTPMessageTests {
         #expect(text.hasSuffix("\r\n\r\n"))
     }
 
+    /// What a ninth phone gets while eight are still being served.
+    @Test("a 503 serializes with its reason phrase")
+    func serializesServiceUnavailable() {
+        let response = HTTPResponse.text(
+            HTTPStatus.serviceUnavailable.reason, status: .serviceUnavailable
+        )
+        let text = String(decoding: response.serialize(), as: UTF8.self)
+
+        #expect(text.hasPrefix("HTTP/1.1 503 Service Unavailable\r\n"))
+        #expect(text.hasSuffix("\r\n\r\nService Unavailable\n"))
+    }
+
     @Test("every answer forbids caching")
     func neverCached() {
         let text = String(decoding: HTTPResponse.html("<p>x</p>").serialize(), as: UTF8.self)
