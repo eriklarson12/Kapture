@@ -4,7 +4,6 @@ import ImageIO
 import KaptureKit
 import Observation
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// `KAPTURE_DEMO` names a directory holding `Photos/*.jpg`; it is also the store
 /// root, so a demo run never writes into the real library.
@@ -54,16 +53,9 @@ enum DemoMode {
     /// the save panel.
     @MainActor
     private static func exportStrip(_ model: BoothModel) async {
-        guard let root, let recipe = model.strip?.recipe else { return }
-        let renderer = model.renderer
-        guard let scale = try? renderer.template(for: recipe).scale(forDPI: StripExport.dpi),
-              let image = try? renderer.render(recipe, scale: scale),
-              let destination = CGImageDestinationCreateWithURL(
-                  root.appending(path: "strip.png") as CFURL, UTType.png.identifier as CFString, 1, nil
-              )
-        else { return }
-        CGImageDestinationAddImage(destination, image, nil)
-        CGImageDestinationFinalize(destination)
+        guard let root, let recipe = model.strip?.recipe,
+              let data = try? model.renderer.pngData(recipe) else { return }
+        try? data.write(to: root.appending(path: "strip.png"))
     }
 }
 

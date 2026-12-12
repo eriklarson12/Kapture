@@ -106,28 +106,15 @@ extension BoothModel {
         return try await shareCache.data(for: recipe, asset)
     }
 
-    private func renderForSharing(_ recipe: StripRecipe, _ asset: ShareAsset) async throws -> Data {
-        switch asset {
-        case .png: try await png(of: recipe)
-        case .gif: try await gif(of: recipe)
-        }
-    }
-
     /// The same 300 dpi render the save panel writes, so what a phone keeps is
     /// what the Mac would have exported.
-    private func png(of recipe: StripRecipe) async throws -> Data {
+    private func renderForSharing(_ recipe: StripRecipe, _ asset: ShareAsset) async throws -> Data {
         let renderer = self.renderer
-        let scale = try renderer.template(for: recipe).scale(forDPI: StripExport.dpi)
-        return try await Task.detached(priority: .userInitiated) {
-            try ImageCodec.encodePNG(renderer.render(recipe, scale: scale), dpi: StripExport.dpi)
-        }.value
-    }
-
-    private func gif(of recipe: StripRecipe) async throws -> Data {
-        let renderer = self.renderer
-        return try await Task.detached(priority: .userInitiated) {
-            let frames = try renderer.renderFrames(recipe, height: StripExport.gifHeight)
-            return try ImageCodec.encodeGIF(frames, delaySeconds: StripExport.gifDelay)
-        }.value
+        return try await offMain {
+            switch asset {
+            case .png: try renderer.pngData(recipe)
+            case .gif: try renderer.gifData(recipe)
+            }
+        }
     }
 }

@@ -3,26 +3,8 @@ import KaptureKit
 import UniformTypeIdentifiers
 
 /// Every format shares one timestamp, so a strip's PNG, GIF, movie and PDF
-/// sort together in a folder.
+/// sort together in a folder. Sizes and rates are `ExportSettings`, in the engine.
 enum StripExport {
-    /// Print resolution. The classic strip at 300 dpi is 600x1800 pixels,
-    /// which is a true 2x6 inches.
-    static let dpi: CGFloat = 300
-
-    /// Small enough to send. A GIF is 256 colours whatever size it is, so
-    /// spending pixels on it buys file size and not much else.
-    static let gifHeight: CGFloat = 400
-    static let gifDelay: Double = 0.6
-
-    /// The frames arrive 1080 tall, so this is the largest size that never
-    /// upscales.
-    static let movieHeight: CGFloat = 1080
-    static let movieSecondsPerFrame: Double = 0.8
-
-    /// Higher buys nothing a printer can use: a real four-shot strip is 12.6 MB
-    /// with the stored frames embedded and 2.1 MB at 300 dpi.
-    static let pdfPhotoDPI: CGFloat = 300
-
     /// `scalingFactor` is the one value that must stay at 1. Anything else and
     /// the strip stops being two inches wide, and only a ruler will show it.
     static func printInfo(pageSize: CGSize) -> NSPrintInfo {
@@ -51,152 +33,80 @@ extension BoothModel {
     /// The preview render is thrown away rather than upscaled, which is the
     /// whole point of storing a recipe instead of a raster.
     func exportStrip() async {
-        guard let strip else { return }
-        guard let url = await save(
-            strip.recipe,
+        await export(
             type: .png,
             ext: "png",
-            message: "Export this strip as a \(Int(StripExport.dpi)) dpi PNG."
-        ) else { return }
-
-        isExporting = true
-        defer { isExporting = false }
-        do {
-            let renderer = self.renderer
-            let scale = try renderer.template(for: strip.recipe).scale(forDPI: StripExport.dpi)
-            let recipe = strip.recipe
-            let data = try await Task.detached(priority: .userInitiated) {
-                let image = try renderer.render(recipe, scale: scale)
-                return try ImageCodec.encodePNG(image, dpi: StripExport.dpi)
-            }.value
-            try data.write(to: url)
-        } catch {
-            errorMessage = error.localizedDescription
+            message: "Export this strip as a \(Int(ExportSettings.standard.dpi)) dpi PNG."
+        ) { renderer, recipe in
+            try renderer.pngData(recipe)
         }
     }
 
     /// The shots as a looping GIF. Not the strip: the paper does not animate,
     /// and a face is what people send each other.
     func exportGIF() async {
-        guard let strip else { return }
-        guard let url = await save(
-            strip.recipe,
-            type: .gif,
-            ext: "gif",
-            message: "Export the shots as a looping GIF."
-        ) else { return }
-
-        isExporting = true
-        defer { isExporting = false }
-        do {
-            let renderer = self.renderer
-            let recipe = strip.recipe
-            let data = try await Task.detached(priority: .userInitiated) {
-                let frames = try renderer.renderFrames(recipe, height: StripExport.gifHeight)
-                return try ImageCodec.encodeGIF(frames, delaySeconds: StripExport.gifDelay)
-            }.value
-            try data.write(to: url)
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    /// The same shots as an MP4, which plays inline on a phone and keeps the
-    /// colours a GIF has to throw away.
-    func exportMovie() async {
-        guard let strip else { return }
-        guard let url = await save(
-            strip.recipe,
-            type: .mpeg4Movie,
-            ext: "mp4",
-            message: "Export the shots as a movie."
-        ) else { return }
-
-        isExporting = true
-        defer { isExporting = false }
-        do {
-            let renderer = self.renderer
-            let recipe = strip.recipe
-            let frames = try await Task.detached(priority: .userInitiated) {
-                try renderer.renderFrames(recipe, height: StripExport.movieHeight)
-            }.value
-            try await MovieRenderer.writeMP4(
-                frames: frames,
-                secondsPerFrame: StripExport.movieSecondsPerFrame,
-                to: url
-            )
-        } catch {
-            errorMessage = error.localizedDescription
+        await export(
+            type: .gif, ext: "gif", message: "Export the shots as a looping GIF."
+        ) { renderer, recipe in
+            try renderer.gifData(recipe)
         }
     }
 
     /// A PNG asks to be printed at 2x6 inches through metadata some print paths
     /// ignore; a PDF's page box measures two by six and can't be read any other way.
     func exportPDF() async {
-        guard let strip else { return }
-        guard let url = await save(
-            strip.recipe,
+        await export(
             type: .pdf,
             ext: "pdf",
             message: "Export this strip as a PDF that prints at a true 2x6 inches."
-        ) else { return }
-
-        isExporting = true
-        defer { isExporting = false }
-        do {
-            let renderer = self.renderer
-            let recipe = strip.recipe
-            let data = try await Task.detached(priority: .userInitiated) {
-                try renderer.renderPDF(recipe, photoDPI: StripExport.pdfPhotoDPI)
-            }.value
-            try data.write(to: url)
-        } catch {
-            errorMessage = error.localizedDescription
+        ) { renderer, recipe in
+            try renderer.renderPDF(recipe, photoDPI: ExportSettings.standard.pdfPhotoDPI)
         }
     }
 
-    /// A consumer takes the first declared type it understands, so PNG (a
-    /// photograph) goes first; PDF is there for anything that asks to scale.
-    func copyStrip() async {
-        guard let strip else { return }
-        isExporting = true
-        defer { isExporting = false }
-        do {
+    /// The same shots as an MP4, which plays inline on a phone and keeps the
+    /// colours a GIF has to throw away.
+    func exportMovie() async {
+        guard let recipe = strip?.recipe else { return }
+        guard let url = await save(
+            recipe, type: .mpeg4Movie, ext: "mp4", message: "Export the shots as a movie."
+        ) else { return }
+
+        await exporting {
             let renderer = self.renderer
-            let recipe = strip.recipe
-            let scale = try renderer.template(for: recipe).scale(forDPI: StripExport.dpi)
-            let flavours = try await Task.detached(priority: .userInitiated) {
-                (
-                    png: try ImageCodec.encodePNG(
-                        renderer.render(recipe, scale: scale), dpi: StripExport.dpi
-                    ),
-                    pdf: try renderer.renderPDF(recipe, photoDPI: StripExport.pdfPhotoDPI)
-                )
-            }.value
+            let frames = try await offMain { try renderer.movieFrames(recipe) }
+            try await MovieRenderer.writeMP4(
+                frames: frames,
+                secondsPerFrame: ExportSettings.standard.movieSecondsPerFrame,
+                to: url
+            )
+        }
+    }
+
+    func copyStrip() async {
+        guard let recipe = strip?.recipe else { return }
+        await exporting {
+            let renderer = self.renderer
+            let flavours = try await offMain { try renderer.clipboardFlavours(recipe) }
 
             let pasteboard = NSPasteboard.general
             pasteboard.declareTypes([.png, .pdf], owner: nil)
             pasteboard.setData(flavours.png, forType: .png)
             pasteboard.setData(flavours.pdf, forType: .pdf)
             confirmCopy()
-        } catch {
-            errorMessage = error.localizedDescription
         }
     }
 
     /// Two strips on a 4x6 sheet, which is the stock a booth prints on: one
     /// sheet, one cut, two keepsakes.
     func printStrip() async {
-        guard let strip else { return }
-        isExporting = true
-        defer { isExporting = false }
-        do {
+        guard let recipe = strip?.recipe else { return }
+        await exporting {
             let renderer = self.renderer
-            let recipe = strip.recipe
             let layout = SheetLayout()
-            let resolved = try await Task.detached(priority: .userInitiated) {
-                try renderer.resolve(recipe, photoDPI: StripExport.pdfPhotoDPI)
-            }.value
+            let resolved = try await offMain {
+                try renderer.resolve(recipe, photoDPI: ExportSettings.standard.pdfPhotoDPI)
+            }
 
             let operation = NSPrintOperation(
                 view: StripPrintView(strip: resolved, layout: layout),
@@ -205,6 +115,33 @@ extension BoothModel {
             operation.showsPrintPanel = true
             operation.showsProgressPanel = true
             operation.run()
+        }
+    }
+
+    /// The one shape a file export takes: ask where, then render and write off
+    /// the main actor.
+    private func export(
+        type: UTType,
+        ext: String,
+        message: String,
+        produce: @escaping @Sendable (RecipeRenderer, StripRecipe) throws -> Data
+    ) async {
+        guard let recipe = strip?.recipe else { return }
+        guard let url = await save(recipe, type: type, ext: ext, message: message) else { return }
+
+        await exporting {
+            let renderer = self.renderer
+            try await offMain { try produce(renderer, recipe).write(to: url) }
+        }
+    }
+
+    /// Counted, not flagged: the save panel is not modal, so two exports can
+    /// overlap and the first to finish must not re-enable the controls.
+    private func exporting(_ work: () async throws -> Void) async {
+        exportsInFlight += 1
+        defer { exportsInFlight -= 1 }
+        do {
+            try await work()
         } catch {
             errorMessage = error.localizedDescription
         }
