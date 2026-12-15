@@ -92,6 +92,28 @@ struct StripStoreTests {
         }
     }
 
+    /// The gallery reads this. A strip that drops out with nothing to say why
+    /// looks like a strip that was never shot.
+    @Test("a package whose recipe does not decode is skipped and named")
+    func corruptRecipeSkipped() throws {
+        try withStore { store in
+            let good = try store.save(frames: makeFrames(1), templateID: "classic-strip")
+            let bad = try store.save(frames: makeFrames(1), templateID: "classic-strip")
+            let package = store.packageURL(for: bad.id)
+            try Data("{ not a recipe".utf8).write(to: package.appending(path: "recipe.json"))
+
+            let listing = store.listing()
+            #expect(listing.items.map(\.id) == [good.id])
+            #expect(listing.skipped.count == 1)
+            let skipped = try #require(listing.skipped.first)
+            #expect(skipped.url.standardizedFileURL.path(percentEncoded: false)
+                == package.standardizedFileURL.path(percentEncoded: false))
+            #expect(skipped.reason == StripStoreError.unreadableRecipe("It is not valid JSON.")
+                .localizedDescription)
+            #expect(try store.listRecipes().map(\.id) == [good.id])
+        }
+    }
+
     @Test("a package missing a frame file fails loudly")
     func missingFrame() throws {
         try withStore { store in

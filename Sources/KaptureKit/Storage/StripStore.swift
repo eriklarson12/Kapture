@@ -189,6 +189,10 @@ public struct StripStore: Sendable {
         guard let data = try? Data(contentsOf: url) else {
             throw StripStoreError.notFound(id)
         }
+        return try Self.decodeRecipe(data)
+    }
+
+    private static func decodeRecipe(_ data: Data) throws -> StripRecipe {
         do {
             return try RecipeCoding.decoder().decode(StripRecipe.self, from: data)
         } catch let error as DecodingError {
@@ -207,22 +211,27 @@ public struct StripStore: Sendable {
         }
     }
 
-    /// Every stored strip, newest first. Packages that fail to decode are
-    /// skipped rather than fatal: one bad strip must not hide the rest.
-    public func listRecipes() throws -> [StripRecipe] {
+    /// Every stored strip, newest first, with the packages that do not read
+    /// and why. One bad strip must not hide the rest.
+    public func listing() -> Listing<StripRecipe> {
         guard let contents = try? FileManager.default.contentsOfDirectory(
             at: stripsURL, includingPropertiesForKeys: nil
         ) else {
-            return []
+            return Listing()
         }
-        return Self.recipes(in: contents)
-            // Ties break on id so the order is total — an arbitrary order for
-            // equal keys is a flake waiting for a fast machine.
-            .sorted {
-                $0.createdAt == $1.createdAt
-                    ? $0.id.uuidString < $1.id.uuidString
-                    : $0.createdAt > $1.createdAt
-            }
+        var listing = Self.recipes(in: contents)
+        // Ties break on id so the order is total — an arbitrary order for
+        // equal keys is a flake waiting for a fast machine.
+        listing.items.sort {
+            $0.createdAt == $1.createdAt
+                ? $0.id.uuidString < $1.id.uuidString
+                : $0.createdAt > $1.createdAt
+        }
+        return listing
+    }
+
+    public func listRecipes() throws -> [StripRecipe] {
+        listing().items
     }
 
     /// How many stored strips name each template id. Unlike `listRecipes()`,
@@ -236,20 +245,23 @@ public struct StripStore: Sendable {
         let contents = try manager.contentsOfDirectory(
             at: stripsURL, includingPropertiesForKeys: nil
         )
-        return Self.recipes(in: contents).reduce(into: [:]) { usage, recipe in
+        return Self.recipes(in: contents).items.reduce(into: [:]) { usage, recipe in
             usage[recipe.templateID, default: 0] += 1
         }
     }
 
-    private static func recipes(in contents: [URL]) -> [StripRecipe] {
-        contents
-            .filter { $0.pathExtension == packageExtension }
-            .compactMap { url in
-                guard let data = try? Data(contentsOf: url.appending(path: "recipe.json")) else {
-                    return nil
-                }
-                return try? RecipeCoding.decoder().decode(StripRecipe.self, from: data)
+    private static func recipes(in contents: [URL]) -> Listing<StripRecipe> {
+        var listing = Listing<StripRecipe>()
+        for url in contents.filter({ $0.pathExtension == packageExtension })
+            .sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            do {
+                let data = try Data(contentsOf: url.appending(path: "recipe.json"))
+                listing.items.append(try decodeRecipe(data))
+            } catch {
+                listing.skipped.append(.init(url: url, reason: error.localizedDescription))
             }
+        }
+        return listing
     }
 
     public func delete(id: UUID) throws {

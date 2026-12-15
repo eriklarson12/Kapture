@@ -50,9 +50,17 @@ extension StripBackground: Codable {
 
     /// Hand-written, not synthesized — synthesis nests an enum's associated
     /// values under `_0`, and the fallback below still decodes a bare `RGBA`.
+    /// Only an absent `kind` falls back; an unknown one is named, or a typo
+    /// would be reported as a missing colour channel.
     public init(from decoder: any Decoder) throws {
         if let container = try? decoder.container(keyedBy: CodingKeys.self),
-           let kind = try? container.decode(Kind.self, forKey: .kind) {
+           let raw = try container.decodeIfPresent(String.self, forKey: .kind) {
+            guard let kind = Kind(rawValue: raw) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .kind, in: container,
+                    debugDescription: "Unknown background kind \u{201C}\(raw)\u{201D}."
+                )
+            }
             switch kind {
             case .solid:
                 self = .solid(try container.decode(RGBA.self, forKey: .color))

@@ -138,6 +138,27 @@ struct TemplateStoreTests {
         }
     }
 
+    /// Every strip naming a skipped template fails as an unknown template, so
+    /// the file's own fault is the only clue anyone gets.
+    @Test("an invalid template file is listed as skipped with the rule it broke")
+    func invalidFileNamed() throws {
+        try withStore { store in
+            try store.install(custom(id: "user-good", name: "Good"), stripsInUse: 0)
+            let json = """
+            { "id": "user-bad", "name": "Bad", "frameCount": 0,
+              "canvasSize": { "width": 144, "height": 432 },
+              "outerInset": 8, "gutter": 6, "footerHeight": 30 }
+            """
+            try Data(json.utf8).write(to: store.fileURL(for: "user-bad"))
+
+            let listing = store.listing()
+            #expect(listing.items.map(\.id) == ["user-good"])
+            #expect(listing.skipped.map(\.url.lastPathComponent) == ["user-bad.json"])
+            #expect(listing.skipped.first?.reason
+                == TemplateImportError.frameCount(0).localizedDescription)
+        }
+    }
+
     @Test("templates come back in name order, ties broken on id")
     func sortedByName() throws {
         try withStore { store in
