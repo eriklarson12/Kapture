@@ -4,7 +4,7 @@ import Foundation
 import Testing
 @testable import KaptureKit
 
-@Suite("MovieRenderer")
+@Suite("MovieRenderer", .timeLimit(.minutes(1)))
 struct MovieRendererTests {
     /// Runs `body` against a URL in a directory that is removed afterwards.
     /// `AVAssetWriter` needs a real file, so this is the one suite that cannot
@@ -47,16 +47,67 @@ struct MovieRendererTests {
         }
     }
 
+    private func frameCount(_ url: URL) async throws -> Int {
+        let asset = AVURLAsset(url: url)
+        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        reader.add(output)
+        #expect(reader.startReading())
+        var count = 0
+        while let sample = output.copyNextSampleBuffer() {
+            count += CMSampleBufferGetNumSamples(sample)
+        }
+        return count
+    }
+
+    @Test("waiting on a failed writer throws at once")
+    func waitThrowsOnFailure() async throws {
+        let failure = CocoaError(.fileWriteOutOfSpace)
+        await #expect(throws: MovieRenderError.writeFailed(failure.localizedDescription)) {
+            try await MovieRenderer.waitUntilReady(isReady: { false }, failure: { failure })
+        }
+    }
+
+    @Test("waiting on a ready writer returns")
+    func waitReturnsWhenReady() async throws {
+        try await MovieRenderer.waitUntilReady(isReady: { true }, failure: { nil })
+    }
+
     /// `NSSavePanel` hands back whatever the user picked, including a file they
     /// meant to replace, and `AVAssetWriter` refuses a URL that exists.
     @Test("writing over an existing file replaces it")
     func replacesExistingFile() async throws {
         try await withOutputURL { url in
             try Data([0x00, 0x01]).write(to: url)
-            try await MovieRenderer.writeMP4(frames: frames(2), secondsPerFrame: 0.5, to: url)
+            try await MovieRenderer.writeMP4(frames: frames(4), secondsPerFrame: 0.5, to: url)
 
-            let duration = try await AVURLAsset(url: url).load(.duration).seconds
-            #expect(abs(duration - 1.0) < 0.1)
+            #expect(try await frameCount(url) == 4)
+        }
+    }
+
+    @Test("a failed write leaves the file it would have replaced, and no scratch file")
+    func failureKeepsOriginal() async throws {
+        try await withOutputURL { url in
+            let original = Data([0x00, 0x01, 0x02])
+            try original.write(to: url)
+            let directory = url.deletingLastPathComponent()
+            let scratch = directory.appending(path: "scratch", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            let manager = FileManager.default
+            try manager.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
+            defer {
+                try? manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+            }
+
+            await #expect(throws: (any Error).self) {
+                try await MovieRenderer.writeMP4(
+                    frames: frames(4), secondsPerFrame: 0.5, to: url, scratch: scratch
+                )
+            }
+
+            #expect(try Data(contentsOf: url) == original)
+            #expect(try manager.contentsOfDirectory(atPath: scratch.path).isEmpty)
         }
     }
 
