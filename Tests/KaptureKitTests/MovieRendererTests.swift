@@ -50,10 +50,30 @@ struct MovieRendererTests {
     private func frameCount(_ url: URL) async throws -> Int {
         let asset = AVURLAsset(url: url)
         let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        // `copyNextSampleBuffer` blocks. On the cooperative pool, which has one
+        // thread per core, it froze the whole test run on 3-core CI machines.
+        let target = ReadTarget(asset: asset, track: track)
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result { try Self.countSamples(target) })
+            }
+        }
+    }
+
+    /// Carries a loaded asset and its track to the reader's queue. Neither is
+    /// `Sendable`; only that queue touches them after the hand-off (ADR-009).
+    private struct ReadTarget: @unchecked Sendable {
+        let asset: AVURLAsset
+        let track: AVAssetTrack
+    }
+
+    private static func countSamples(_ target: ReadTarget) throws -> Int {
+        let reader = try AVAssetReader(asset: target.asset)
+        let output = AVAssetReaderTrackOutput(track: target.track, outputSettings: nil)
         reader.add(output)
-        #expect(reader.startReading())
+        guard reader.startReading() else {
+            throw reader.error ?? CocoaError(.fileReadUnknown)
+        }
         var count = 0
         while let sample = output.copyNextSampleBuffer() {
             count += CMSampleBufferGetNumSamples(sample)
