@@ -42,23 +42,30 @@ public struct TemplateStore: Sendable {
         templatesURL.appending(path: "\(id).json")
     }
 
-    /// Every user template, by name. A file that fails to decode or validate
-    /// is skipped rather than fatal; a missing `Templates/` dir means a fresh install.
-    public func load() throws -> [StripTemplate] {
-        let manager = FileManager.default
-        guard let contents = try? manager.contentsOfDirectory(
+    /// Every user template, by name, with the files that do not import and
+    /// why. A missing `Templates/` dir means a fresh install.
+    public func listing() -> Listing<StripTemplate> {
+        guard let contents = try? FileManager.default.contentsOfDirectory(
             at: templatesURL, includingPropertiesForKeys: nil
         ) else {
-            return []
+            return Listing()
         }
-        return contents
-            .filter { $0.pathExtension == "json" }
-            .compactMap { url in
-                guard let data = try? Data(contentsOf: url) else { return nil }
-                return try? TemplateImport.decode(data)
+        var listing = Listing<StripTemplate>()
+        for url in contents.filter({ $0.pathExtension == "json" })
+            .sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            do {
+                listing.items.append(try TemplateImport.decode(Data(contentsOf: url)))
+            } catch {
+                listing.skipped.append(.init(url: url, reason: error.localizedDescription))
             }
-            // Ties break on id so the order is total; two templates may genuinely share a name.
-            .sorted { $0.name == $1.name ? $0.id < $1.id : $0.name < $1.name }
+        }
+        // Ties break on id so the order is total; two templates may genuinely share a name.
+        listing.items.sort { $0.name == $1.name ? $0.id < $1.id : $0.name < $1.name }
+        return listing
+    }
+
+    public func load() throws -> [StripTemplate] {
+        listing().items
     }
 
     /// Validates, then writes. `TemplateImport.encode` is what validates, so a

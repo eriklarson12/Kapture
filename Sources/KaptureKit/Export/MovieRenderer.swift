@@ -36,8 +36,14 @@ public enum MovieRenderer {
 
     /// Writes `frames` to `url` as an MP4, holding each for `secondsPerFrame`.
     /// A URL rather than `Data` because `AVAssetWriter` only writes to a file.
+    ///
+    /// The movie is written in `scratch` and swapped in once complete, so a
+    /// failed export leaves a file already at `url` untouched.
     public static func writeMP4(
-        frames: [CGImage], secondsPerFrame: Double, to url: URL
+        frames: [CGImage],
+        secondsPerFrame: Double,
+        to url: URL,
+        scratch: URL = FileManager.default.temporaryDirectory
     ) async throws {
         guard let first = frames.first else { throw MovieRenderError.noFrames }
         let width = first.width
@@ -46,10 +52,34 @@ public enum MovieRenderer {
             throw MovieRenderError.oddDimensions(width: width, height: height)
         }
 
-        // `AVAssetWriter` refuses a URL that already exists, but `NSSavePanel`
-        // hands back a file the user may have picked to overwrite.
-        try? FileManager.default.removeItem(at: url)
+        let temp = scratch.appending(path: "\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: temp) }
+        try await write(
+            frames, width: width, height: height, secondsPerFrame: secondsPerFrame, to: temp
+        )
+        // `AVAssetWriter` refuses a URL that exists, and `NSSavePanel` hands
+        // back a file the user may have picked to overwrite.
+        _ = try FileManager.default.replaceItemAt(url, withItemAt: temp)
+    }
 
+    /// Returns as soon as `isReady()`, and throws as soon as `failure()` is
+    /// non-nil. A failed writer never becomes ready again, so polling the flag
+    /// alone waits forever.
+    static func waitUntilReady(
+        isReady: () -> Bool, failure: () -> Error?
+    ) async throws {
+        while true {
+            if let error = failure() {
+                throw MovieRenderError.writeFailed(error.localizedDescription)
+            }
+            if isReady() { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    private static func write(
+        _ frames: [CGImage], width: Int, height: Int, secondsPerFrame: Double, to url: URL
+    ) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         let input = AVAssetWriterInput(
             mediaType: .video,
@@ -75,15 +105,27 @@ public enum MovieRenderer {
         }
         writer.startSession(atSourceTime: .zero)
 
-        for (index, frame) in frames.enumerated() {
-            // Appending while the input is not ready is dropped rather than
-            // reported, which produces a short movie and no error anywhere.
-            while !input.isReadyForMoreMediaData {
-                try await Task.sleep(for: .milliseconds(5))
+        do {
+            for (index, frame) in frames.enumerated() {
+                // Appending while the input is not ready is dropped rather than
+                // reported, which produces a short movie and no error anywhere.
+                try await waitUntilReady(
+                    isReady: { input.isReadyForMoreMediaData },
+                    failure: {
+                        writer.status == .failed
+                            ? writer.error ?? CocoaError(.fileWriteUnknown) : nil
+                    }
+                )
+                let buffer = try pixelBuffer(
+                    for: frame, from: adaptor, width: width, height: height
+                )
+                guard adaptor.append(
+                    buffer, withPresentationTime: time(Double(index) * secondsPerFrame)
+                ) else { throw MovieRenderError.writeFailed(message(for: writer)) }
             }
-            let buffer = try pixelBuffer(for: frame, from: adaptor, width: width, height: height)
-            guard adaptor.append(buffer, withPresentationTime: time(Double(index) * secondsPerFrame))
-            else { throw MovieRenderError.writeFailed(message(for: writer)) }
+        } catch {
+            if writer.status == .writing { writer.cancelWriting() }
+            throw error
         }
 
         input.markAsFinished()

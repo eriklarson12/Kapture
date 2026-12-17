@@ -60,6 +60,32 @@ struct StripBackgroundTests {
         #expect(style.outerInset == 12)
     }
 
+    /// Falling back to a bare `RGBA` here reported a typo as `It has no "red"`.
+    @Test("an unknown kind is refused at the kind, not read as a colour")
+    func unknownKind() throws {
+        let data = Data(#"{"kind": "radial"}"#.utf8)
+        do {
+            _ = try RecipeCoding.decoder().decode(StripBackground.self, from: data)
+            Issue.record("An unknown kind decoded")
+        } catch DecodingError.dataCorrupted(let context) {
+            #expect(context.codingPath.last?.stringValue == "kind")
+            #expect(context.debugDescription == "Unknown background kind \u{201C}radial\u{201D}.")
+        }
+    }
+
+    @Test("a template with an unknown background kind names the kind")
+    func unknownKindInTemplate() {
+        let json = """
+        { "id": "user-radial", "name": "Radial", "frameCount": 4,
+          "canvasSize": { "width": 144, "height": 432 },
+          "outerInset": 8, "gutter": 6, "footerHeight": 30,
+          "background": { "kind": "radial" } }
+        """
+        #expect(throws: TemplateImportError.unreadable("\"kind\" cannot be read.")) {
+            try TemplateImport.decode(Data(json.utf8))
+        }
+    }
+
     /// A strip re-rendered a year from now has to come out the way it does
     /// today, so the angle convention is pinned rather than left to read off
     /// whatever the renderer happens to do.

@@ -186,10 +186,22 @@ final class BoothModel {
         self.store = StripStore(root: root)
         self.templateStore = TemplateStore(root: root)
         self.runner = CaptureRunner(camera: camera, sequence: .standard, cues: sounds)
-        // A template that cannot be read leaves the built-ins standing. The
-        // app must start.
-        self.userTemplates = (try? templateStore.load()) ?? []
+        loadTemplates()
         self.sequence.frameCount = template.frameCount
+    }
+
+    /// A file that does not import is left out and named, so every strip
+    /// using it fails with its real fault on screen rather than as an unknown template.
+    private func loadTemplates() {
+        let listing = templateStore.listing()
+        userTemplates = listing.items
+        guard !listing.skipped.isEmpty else { return }
+        notice = (listing.skipped.count == 1
+            ? "A template file was left out."
+            : "\(listing.skipped.count) template files were left out.")
+            + listing.skipped.map {
+                "\n\u{201C}\($0.url.lastPathComponent)\u{201D}: \($0.reason)"
+            }.joined()
     }
 
     /// Shows a line about something that worked, and takes it away again. A
@@ -205,13 +217,9 @@ final class BoothModel {
     /// The catalogue is derived from these, so this is the only thing that
     /// has to be refreshed after a save, import or removal.
     func reloadTemplates() {
-        do {
-            userTemplates = try templateStore.load()
-            // The shared recipe is unchanged, but what it draws may not be.
-            shareCache?.invalidate()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
+        loadTemplates()
+        // The shared recipe is unchanged, but what it draws may not be.
+        shareCache?.invalidate()
     }
 
     func startCamera() async {
