@@ -12,6 +12,8 @@ concurrency:
 jobs:
   engine:
     runs-on: macos-latest
+    # A passing run takes about 2 minutes. Without a cap, a hang holds the runner for 6 hours.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - run: swift build
@@ -19,6 +21,7 @@ jobs:
 
   app:
     runs-on: macos-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - run: brew install xcodegen
