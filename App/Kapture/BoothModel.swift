@@ -231,8 +231,11 @@ final class BoothModel {
         }
     }
 
+    /// A stopped session is never shown as live, or the shutter stays enabled
+    /// and the run fails with "The camera is not running."
     func stopCamera() {
         camera.stop()
+        cameraStatus = .starting
     }
 
     /// Runs the sequence, stores the frames, and renders the strip.
