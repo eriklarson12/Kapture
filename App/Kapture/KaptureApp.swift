@@ -18,6 +18,9 @@ struct KaptureApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1100, height: 720)
         .commands {
+            // One camera, one model: a second window would share both, and
+            // closing either would stop the feed in the other.
+            CommandGroup(replacing: .newItem) {}
             // Both keys must work from kiosk mode, which has no buttons for a shortcut.
             // Copy stays out of the Edit menu: replacing it would take Cut/Paste too.
             CommandGroup(replacing: .saveItem) {
