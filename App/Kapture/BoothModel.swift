@@ -102,6 +102,9 @@ final class BoothModel {
 
     /// The running queue, held so anything can stop it.
     @ObservationIgnored private var queue: Task<Void, Never>?
+    /// Clears what a crash mid-save left behind. Held so the first save waits
+    /// for it rather than racing it.
+    @ObservationIgnored private var sweep: Task<Void, Never>?
 
     /// The template owns the shot count; a sequence with its own independent
     /// count is how a three-shot run ends up rendered into a four-frame strip.
@@ -188,6 +191,8 @@ final class BoothModel {
         self.runner = CaptureRunner(camera: camera, sequence: .standard, cues: sounds)
         loadTemplates()
         self.sequence.frameCount = template.frameCount
+        let store = self.store
+        sweep = Task.detached(priority: .utility) { try? store.sweepStaging() }
     }
 
     /// A file that does not import is left out and named, so every strip
@@ -310,13 +315,15 @@ final class BoothModel {
     /// a backdrop composites inside one photograph, not across the paper.
     func setBackdropImage(_ image: CGImage) async {
         guard let session else { return }
+        let size = photoPixelSize
         do {
-            let (fitted, assetID) = try await savePicture(
-                image, covering: photoPixelSize, in: session.recipe.id
-            )
+            let (fitted, assetID) = try await session.edit(
+                writing: { store, id in try Self.savePicture(image, covering: size, in: id, store) }
+            ) { recipe, written in
+                recipe.backdrop = .image(id: written.id)
+            }
             standingBackdrop = .image(id: assetID)
             standingBackdropImage = fitted
-            await restyle { $0.backdrop = .image(id: assetID) }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -382,14 +389,13 @@ final class BoothModel {
     /// original cannot break a strip that already exists.
     func setBackgroundImage(_ image: CGImage) async {
         guard let session else { return }
+        let size = shownTemplate.pixelSize(atDPI: ExportSettings.standard.dpi)
         do {
-            let (_, assetID) = try await savePicture(
-                image, covering: shownTemplate.pixelSize(atDPI: ExportSettings.standard.dpi),
-                in: session.recipe.id
-            )
-            await restyle { recipe in
+            try await session.edit(
+                writing: { store, id in try Self.savePicture(image, covering: size, in: id, store) }
+            ) { recipe, written in
                 var style = recipe.style ?? StripStyle()
-                style.background = .image(id: assetID)
+                style.background = .image(id: written.id)
                 recipe.style = style
             }
         } catch {
@@ -412,6 +418,7 @@ final class BoothModel {
     private func buildStrip() async {
         isBuilding = true
         defer { isBuilding = false }
+        await sweep?.value
         do {
             let trimmed = standingCaption.trimmingCharacters(in: .whitespacesAndNewlines)
             let store = self.store
@@ -460,15 +467,13 @@ final class BoothModel {
         }
     }
 
-    /// Shrinks a chosen picture and copies it into one strip's package.
-    private func savePicture(
-        _ image: CGImage, covering size: CGSize, in id: UUID
-    ) async throws -> (CGImage, UUID) {
-        let store = self.store
-        return try await offMain {
-            let fitted = StripRenderer.downscaled(image, covering: size)
-            return (fitted, try store.saveAsset(fitted, in: id))
-        }
+    /// Shrinks a chosen picture and copies it into one strip's package. The
+    /// session runs it off the main actor.
+    nonisolated private static func savePicture(
+        _ image: CGImage, covering size: CGSize, in id: UUID, _ store: StripStore
+    ) throws -> (image: CGImage, id: UUID) {
+        let fitted = StripRenderer.downscaled(image, covering: size)
+        return (fitted, try store.saveAsset(fitted, in: id))
     }
 
     /// Compositing a 600x1800 canvas is not main-thread work, so the render
