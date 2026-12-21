@@ -373,6 +373,135 @@ struct StripStoreTests {
         }
     }
 
+    private func assetFiles(_ store: StripStore, _ id: UUID) throws -> Set<String> {
+        Set(try FileManager.default.contentsOfDirectory(
+            atPath: store.packageURL(for: id).appending(path: "assets").path(percentEncoded: false)
+        ))
+    }
+
+    private func picture(_ gray: CGFloat) -> CGImage {
+        TestImage.solid(width: 8, height: 8, gray: gray)
+    }
+
+    @Test("collectGarbage keeps only the picture the recipe names")
+    func collectGarbageDropsReplacedPicture() throws {
+        try withStore { store in
+            var recipe = try store.save(frames: makeFrames(), templateID: "classic-strip")
+            _ = try store.saveAsset(picture(0.1), in: recipe.id)
+            let second = try store.saveAsset(picture(0.9), in: recipe.id)
+            recipe.style = StripStyle(background: .image(id: second))
+            try store.update(recipe)
+            let recipeURL = store.packageURL(for: recipe.id).appending(path: "recipe.json")
+            let before = try Data(contentsOf: recipeURL)
+
+            try store.collectGarbage(in: recipe.id)
+
+            #expect(try assetFiles(store, recipe.id) == ["\(second.uuidString).png"])
+            #expect(try Data(contentsOf: recipeURL) == before)
+            #expect(try store.loadFrames(for: recipe).count == 4)
+        }
+    }
+
+    @Test("collectGarbage keeps a picture named only by the backdrop")
+    func collectGarbageKeepsBackdrop() throws {
+        try withStore { store in
+            var recipe = try store.save(frames: makeFrames(), templateID: "classic-strip")
+            let backdrop = try store.saveAsset(picture(0.5), in: recipe.id)
+            recipe.backdrop = .image(id: backdrop)
+            try store.update(recipe)
+
+            try store.collectGarbage(in: recipe.id)
+
+            #expect(try assetFiles(store, recipe.id) == ["\(backdrop.uuidString).png"])
+        }
+    }
+
+    @Test("collectGarbage keeps a paper picture and a backdrop picture together")
+    func collectGarbageKeepsBoth() throws {
+        try withStore { store in
+            var recipe = try store.save(frames: makeFrames(), templateID: "classic-strip")
+            let paper = try store.saveAsset(picture(0.2), in: recipe.id)
+            let backdrop = try store.saveAsset(picture(0.7), in: recipe.id)
+            _ = try store.saveAsset(picture(0.4), in: recipe.id)
+            recipe.style = StripStyle(background: .image(id: paper))
+            recipe.backdrop = .image(id: backdrop)
+            try store.update(recipe)
+
+            try store.collectGarbage(in: recipe.id)
+
+            #expect(try assetFiles(store, recipe.id)
+                == ["\(paper.uuidString).png", "\(backdrop.uuidString).png"])
+        }
+    }
+
+    @Test("collectGarbage removes a frame the recipe does not name")
+    func collectGarbageDropsStrayFrame() throws {
+        try withStore { store in
+            let recipe = try store.save(frames: makeFrames(), templateID: "classic-strip")
+            let stray = store.frameURL(recipeID: recipe.id, frameID: UUID())
+            try ImageCodec.encodePNG(picture(0.3)).write(to: stray)
+
+            try store.collectGarbage(in: recipe.id)
+
+            #expect(!FileManager.default.fileExists(atPath: stray.path(percentEncoded: false)))
+            #expect(try frameFileCount(store, recipe.id) == 4)
+            #expect(try store.loadFrames(for: recipe).count == 4)
+        }
+    }
+
+    /// The session passes the recipe it is still rendering, so a picture an
+    /// edit just attached is not collected before `recipe.json` names it.
+    @Test("collectGarbage keeps what a pending recipe names")
+    func collectGarbageKeepsPending() throws {
+        try withStore { store in
+            let recipe = try store.save(frames: makeFrames(), templateID: "classic-strip")
+            let attached = try store.saveAsset(picture(0.6), in: recipe.id)
+            var pending = recipe
+            pending.backdrop = .image(id: attached)
+
+            try store.collectGarbage(in: recipe.id, keeping: pending)
+
+            #expect(try assetFiles(store, recipe.id) == ["\(attached.uuidString).png"])
+        }
+    }
+
+    @Test("collectGarbage of a strip that is gone throws notFound")
+    func collectGarbageUnknownStrip() throws {
+        try withStore { store in
+            let absent = UUID()
+            #expect(throws: StripStoreError.notFound(absent)) {
+                try store.collectGarbage(in: absent)
+            }
+        }
+    }
+
+    @Test("sweepStaging removes a crash-left staging folder and nothing else")
+    func sweepStagingRemovesLeftovers() throws {
+        try withStore { store in
+            let recipe = try store.save(frames: makeFrames(), templateID: "classic-strip")
+            let staging = store.stripsURL.appending(path: ".staging-x", directoryHint: .isDirectory)
+            let planted = staging.appending(path: "frames/a.png")
+            try FileManager.default.createDirectory(
+                at: planted.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+            try ImageCodec.encodePNG(picture(0.3)).write(to: planted)
+
+            try store.sweepStaging()
+
+            #expect(!FileManager.default.fileExists(atPath: staging.path(percentEncoded: false)))
+            #expect(try store.load(id: recipe.id) == recipe)
+            #expect(try store.loadFrames(for: recipe).count == 4)
+            #expect(try store.listRecipes().map(\.id) == [recipe.id])
+        }
+    }
+
+    @Test("sweepStaging of a store with no Strips folder does nothing")
+    func sweepStagingFresh() throws {
+        try withStore { store in
+            try store.sweepStaging()
+        }
+    }
+
     /// `BoothModel` saves from a detached task so the PNG encode stays off the
     /// main actor. This does not compile unless `CaptureFrame` is `Sendable`.
     @Test("frames saved from a detached task load back pixel-exact")

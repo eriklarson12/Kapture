@@ -43,6 +43,7 @@ extension StripStoreError: LocalizedError {
 /// `root` is injected: the app passes Application Support, tests a temp directory.
 public struct StripStore: Sendable {
     public static let packageExtension = "kapturestrip"
+    static let stagingPrefix = ".staging-"
 
     public let root: URL
 
@@ -92,7 +93,7 @@ public struct StripStore: Sendable {
         // Built aside and moved into place, so a crash mid-write can't leave a
         // half-written package; the dot-prefixed name also stays invisible to `listRecipes()`.
         let staging = stripsURL.appending(
-            path: ".staging-\(recipe.id.uuidString)", directoryHint: .isDirectory
+            path: "\(Self.stagingPrefix)\(recipe.id.uuidString)", directoryHint: .isDirectory
         )
         try manager.createDirectory(
             at: staging.appending(path: "frames", directoryHint: .isDirectory),
@@ -108,11 +109,7 @@ public struct StripStore: Sendable {
             .encode(recipe)
             .write(to: staging.appending(path: "recipe.json"))
 
-        let destination = packageURL(for: recipe.id)
-        if manager.fileExists(atPath: destination.path(percentEncoded: false)) {
-            try manager.removeItem(at: destination)
-        }
-        try manager.moveItem(at: staging, to: destination)
+        try manager.moveItem(at: staging, to: packageURL(for: recipe.id))
         return recipe
     }
 
@@ -262,6 +259,53 @@ public struct StripStore: Sendable {
             }
         }
         return listing
+    }
+
+    /// Deletes every frame and picture in the package that no recipe names.
+    /// MUST run only after the recipe that stopped naming a file is on disk.
+    /// `pending` is a recipe not yet written, whose files are kept as well.
+    /// `recipe.json` is never touched.
+    public func collectGarbage(in id: UUID, keeping pending: StripRecipe? = nil) throws {
+        let recipes = [try load(id: id)] + (pending.map { [$0] } ?? [])
+        let package = packageURL(for: id)
+        try removePictures(
+            in: package.appending(path: "frames", directoryHint: .isDirectory),
+            except: Set(recipes.flatMap(\.frameIDs))
+        )
+        try removePictures(
+            in: package.appending(path: "assets", directoryHint: .isDirectory),
+            except: Set(recipes.flatMap(Self.assetIDs))
+        )
+    }
+
+    /// Deletes the staging directories a save left when the app died mid-write.
+    /// MUST NOT run while a save is in progress.
+    public func sweepStaging() throws {
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: stripsURL.path(percentEncoded: false)) else { return }
+        for url in try manager.contentsOfDirectory(at: stripsURL, includingPropertiesForKeys: nil)
+        where url.lastPathComponent.hasPrefix(Self.stagingPrefix) {
+            try manager.removeItem(at: url)
+        }
+    }
+
+    private static func assetIDs(of recipe: StripRecipe) -> [UUID] {
+        [recipe.style?.background, recipe.backdrop].compactMap {
+            if case .image(let id)? = $0 { id } else { nil }
+        }
+    }
+
+    private func removePictures(in directory: URL, except kept: Set<UUID>) throws {
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: directory.path(percentEncoded: false)) else { return }
+        for url in try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        where url.pathExtension == "png" {
+            if let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent),
+               kept.contains(id) {
+                continue
+            }
+            try manager.removeItem(at: url)
+        }
     }
 
     public func delete(id: UUID) throws {
